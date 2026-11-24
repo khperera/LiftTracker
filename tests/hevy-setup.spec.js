@@ -59,7 +59,7 @@ async function setup(page, { missing = false, ambiguous = false, prepareOutgoing
   return { remote, writes, workouts };
 }
 
-test('Today ingests Hevy changes and PRs with outgoing approval disabled and stale snapshots', async ({ page }, testInfo) => {
+test('Today imports Hevy PRs then sends app prescriptions with stale snapshots and reordered exercises', async ({ page }, testInfo) => {
   await page.setViewportSize({ width:393, height:852 });
   const { remote, writes, workouts } = await setup(page);
   await expect(page.locator('#hevyAutoMatchSummary')).toContainText('2 exercises and 2 days matched');
@@ -78,22 +78,38 @@ test('Today ingests Hevy changes and PRs with outgoing approval disabled and sta
   remote.b.exercises[0].sets[0].weight_kg = 35;
   workouts.push({ id:'pr-1', title:'Upper 1', routine_id:'a', start_time:new Date().toISOString(),
     exercises:[{ exercise_template_id:'bench', sets:[{ type:'normal', weight_kg:100, reps:3, rpe:9 }] }] });
-  await expect(page.locator('#hevyTodaySync')).toHaveText('Refresh all days from Hevy');
+  workouts.push({ id:'last-week', title:'Upper 1', routine_id:'a', start_time:new Date(Date.now() - 8 * 86400000).toISOString(),
+    exercises:[{ exercise_template_id:'bench', sets:[{ type:'normal', weight_kg:90, reps:3, rpe:9 }] }] });
+  await expect(page.locator('#hevyTodaySync')).toHaveText('Sync all days with Hevy');
   await page.locator('#hevyTodaySync').click();
-  await expect(page.locator('#hevyStatus')).toContainText('Refreshed all mapped routine targets');
-  await expect(page.locator('#todayList')).toContainText('Hevy routine sets');
-  expect(await page.evaluate(() => hevyMeta().routineTargets['0']['0'][0].weight)).toBe(40.5);
+  await expect(page.locator('#hevyStatus')).toContainText('sent the app’s prescriptions');
+  await expect(page.locator('#todayList')).toContainText('Hevy rolling e1RM');
+  await expect(page.locator('#todayList')).toContainText('+11.1% vs previous week');
+  expect(await page.evaluate(() => hevyMeta().routineTargets)).toBeUndefined();
   expect(await page.evaluate(() => hevyMeta().dayOccurrences['0']['0'])).toBe(1);
-  expect(await page.evaluate(() => hevyMeta().routineTargets['1']['0'][0].weight)).toBe(35);
-  await expect(page.locator('#todayList .weight-input').first()).toHaveValue('40.5');
+  const expected = await page.evaluate(() => ({ tm:calculateE1RM(100,3,9),
+    plan:hevyPlanForDay(state.days[0],Number(document.querySelector('#week').value),hevyMeta()) }));
+  expect(await page.evaluate(() => state.exercises[0].tm)).toBeCloseTo(expected.tm);
+  const normals = remote.a.exercises[1].sets.filter(s => s.type === 'normal');
+  expect(normals).toHaveLength(2);
+  expect(normals[0].weight_kg).toBe(expected.plan.assignments[1].desired[0].weight_kg);
+  await expect(page.locator('#todayList .weight-input').first()).toHaveValue(String(normals[0].weight_kg));
+  expect(remote.a.exercises[1].sets[0].type).toBe('warmup');
+  expect(remote.a.exercises[1].notes).toContain('Keep my cue');
+  expect(remote.a.exercises[0].exercise_template_id).toBe('new-remote-exercise');
+  expect(writes).toEqual(['a','b']);
   expect(await page.evaluate(() => state.log[0].weight)).toBe(100);
   workouts[0].exercises[0].sets[0].weight_kg = 102.5;
   await page.locator('#hevyTodaySync').click();
   await expect.poll(() => page.evaluate(() => state.log[0].weight)).toBe(102.5);
-  expect(await page.evaluate(() => state.log.length)).toBe(1);
+  await expect(page.locator('#hevyTodaySync')).toBeEnabled();
+  expect(await page.evaluate(() => state.log.length)).toBe(2);
   await expect(page.locator('#hevyStatus')).not.toContainText('blocked');
   await page.screenshot({ path:testInfo.outputPath('hevy-authoritative-refresh.png') });
-  expect(writes).toEqual([]);
+  const writeCount = writes.length;
+  await page.locator('#hevyTodaySync').click();
+  await expect(page.locator('#hevyTodaySync')).toBeEnabled();
+  expect(writes).toHaveLength(writeCount);
 });
 
 test('reconnecting does not invoke an outgoing conflict check', async ({ page }) => {
@@ -105,14 +121,14 @@ test('reconnecting does not invoke an outgoing conflict check', async ({ page })
   });
   remote.a.exercises[0].notes = 'New Hevy cue';
   await page.locator('#hevyConnect').click();
-  await expect(page.locator('#hevyStatus')).toContainText('Hevy is the source of truth');
+  await expect(page.locator('#hevyStatus')).toContainText('imports Hevy performance first');
   await expect(page.locator('#hevyAdvancedPush')).not.toHaveAttribute('open', '');
   await page.locator('#hevyRefreshFromSettings').click();
-  await expect(page.locator('#hevyStatus')).toContainText('Refreshed all mapped');
-  expect(writes).toEqual([]);
+  await expect(page.locator('#hevyStatus')).toContainText('sent the app’s prescriptions');
+  expect(writes).toEqual(['a','b']);
 });
 
-test('missing routine exercises stay red and block the batch for manual correction', async ({ page }, testInfo) => {
+test('missing routine exercises stay red for manual correction while matched days sync', async ({ page }, testInfo) => {
   await page.setViewportSize({ width:393, height:852 });
   const { writes } = await setup(page, { missing:true });
   await expect(page.locator('.hevy-occurrence-row.hevy-issue')).toHaveCount(1);
@@ -121,6 +137,9 @@ test('missing routine exercises stay red and block the batch for manual correcti
   await expect(page.locator('#hevyEnableSync')).toBeHidden();
   await expect(page.locator('#hevyAutoMatchSummary')).toHaveCSS('color', 'rgb(255, 144, 134)');
   expect(writes).toEqual([]);
+  await page.locator('#hevyRefreshFromSettings').click();
+  await expect(page.locator('#hevyStatus')).toContainText('Sync partially completed');
+  expect(writes).toEqual(['a']);
   await page.locator('.hevy-day-map.hevy-issue').scrollIntoViewIfNeeded();
   await page.screenshot({ path:testInfo.outputPath('missing-exercise.png') });
 });
@@ -133,14 +152,14 @@ test('ambiguous variants remain red and are never saved as automatic matches', a
   expect(writes).toEqual([]);
 });
 
-test('a remote edit after review turns the error red and prevents every write', async ({ page }) => {
+test('a remote note edit after review is preserved while app prescriptions are sent', async ({ page }) => {
   const { remote, writes } = await setup(page, { prepareOutgoing:true });
   await expect(page.locator('#hevyEnableSync')).toBeVisible();
   remote.a.notes = 'Edited in Hevy after the review';
   await page.locator('#hevyEnableSync').click();
-  await expect(page.locator('#hevyStatus')).toContainText('changed after preview');
-  await expect(page.locator('#hevyStatus')).toHaveCSS('color', 'rgb(255, 144, 134)');
-  expect(writes).toEqual([]);
+  await expect(page.locator('#hevyStatus')).toContainText('Prepared 2 Hevy routines');
+  expect(remote.a.notes).toBe('Edited in Hevy after the review');
+  expect(writes).toEqual(['a','b']);
 });
 
 test('a new review preserves fresh Hevy notes rather than restoring an old cue', async ({ page }) => {
@@ -165,15 +184,13 @@ test('a removed routine exercise is detected during refresh before any write', a
   expect(writes).toEqual([]);
 });
 
-test('accepted routine conflicts require a new review and do not write automatically', async ({ page }) => {
+test('changed remote notes never require accepting a routine conflict', async ({ page }) => {
   const { remote, writes } = await setup(page, { prepareOutgoing:true });
   await page.locator('#hevyEnableSync').click();
   await expect(page.locator('#hevyStatus')).toContainText('Prepared 2 Hevy routines');
   remote.a.exercises[0].notes = 'Updated coach note';
   await page.locator('#hevyPreview').click();
-  await expect(page.locator('#hevyReviewRemoteChanges')).toBeVisible();
-  await expect(page.locator('#hevyEnableSync')).toBeHidden();
-  await page.locator('#hevyReviewRemoteChanges').click();
+  await expect(page.locator('#hevyReviewRemoteChanges')).toBeHidden();
   await expect(page.locator('#hevyEnableSync')).toBeVisible();
   expect(writes).toHaveLength(2);
   await page.locator('#hevyEnableSync').click();

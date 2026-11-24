@@ -372,7 +372,7 @@ async function hevyConnect(keyOverride = null) {
     hevyPreview = null;
     $('#hevyEnableSync').hidden = true;
     $('#hevyReviewRemoteChanges').hidden = true;
-    if (!matchingErrors.length) hevySetStatus('Connected. Hevy is the source of truth. Refresh all days to import the latest targets and workouts.');
+    if (!matchingErrors.length) hevySetStatus('Connected. Sync imports Hevy performance first, then sends the app’s prescriptions to all matched routines.');
     hevyRenderCurrentState();
     return true;
   } catch (error) {
@@ -508,7 +508,7 @@ async function hevyAutoMatchAndReview() {
   try {
     const errors = hevyAutoMatchSetup();
     if (errors.length) hevySetStatus('Automatic matching finished. Review the red items: ' + errors[0], true);
-    else hevySetStatus('Matches ready. Refresh all days from Hevy to import its latest targets and workouts.');
+    else hevySetStatus('Matches ready. Sync all days to import Hevy performance and send the app’s prescriptions.');
   } catch (error) { hevySetStatus(error.message, true); }
   finally { button.disabled = false; }
 }
@@ -687,7 +687,7 @@ function hevySaveExerciseMappings() {
   renderHevyExerciseMappings();
   renderHevyDayMappings();
   renderHevyControls();
-  hevySetStatus("Exercise matches saved. Unique day and occurrence matches were filled automatically. Refresh from Hevy to import current data.");
+  hevySetStatus("Exercise matches saved. Sync all days to import Hevy performance and send the app’s prescriptions.");
 }
 function hevySaveDayMappings() {
   const profile = hevyMeta();
@@ -735,7 +735,7 @@ function hevySaveDayMappings() {
   hevySave(profile);
   renderHevyDayMappings();
   renderHevyControls();
-  hevySetStatus("Day and occurrence matches saved. Refresh all days from Hevy to import current data.");
+  hevySetStatus("Day and occurrence matches saved. Sync all days to import Hevy performance and send the app’s prescriptions.");
 }
 function hevySetStatus(message, error = false) {
   $("#hevyStatus").textContent = message;
@@ -804,14 +804,14 @@ function hevyRenderCurrentState() {
   const pieces = ["Saved mappings for account " + profile.accountId + ": " + mappedExercises + "/" + activeExercises.length + " exercises, " + mappedDays + "/" + activeDays.length + " days."];
   if (currentAccount) {
     const errors = hevyValidateSetup(profile);
-    pieces.push(errors.length ? "Connected; unmatched items need attention, but other data can still refresh: " + errors[0] : "Connected and ready to refresh from Hevy.");
+    pieces.push(errors.length ? "Connected; unmatched items need attention, but other days can still sync: " + errors[0] : "Connected and ready to sync Hevy performance and app prescriptions.");
   } else {
     pieces.push("Not connected; saved mappings remain on this device and will be checked when you reconnect.");
   }
   if (profile.syncStatus === "failed" && profile.lastSyncAttempt) {
     pieces.push("Last sync failed at " + new Date(profile.lastSyncAttempt).toLocaleString() + (profile.syncError ? ": " + profile.syncError : "."));
   } else if (profile.syncStatus === "partial" && profile.syncError) {
-    pieces.push("Last Hevy refresh was partial: " + profile.syncError);
+    pieces.push("Last Hevy sync was partial: " + profile.syncError);
   } else if (profile.syncStatus === "syncing" && profile.lastSyncAttempt) {
     pieces.push("Last sync is pending since " + new Date(profile.lastSyncAttempt).toLocaleString() + ".");
   } else if (profile.lastSync) pieces.push("Last successful sync: " + new Date(profile.lastSync).toLocaleString() + ".");
@@ -996,12 +996,19 @@ async function hevyReviewAllRoutines(refresh = true) {
   $('#hevyEnableSync').hidden = true;
   $('#hevyReviewRemoteChanges').hidden = true;
   const profile = hevyMeta();
-  const errors = hevyValidateSetup(profile);
-  if (errors.length) throw new Error(errors.join(" "));
+  if (!profile) throw new Error('Connect to Hevy first.');
   const week = Number($("#week").value) || 1;
-  let plans = hevyActiveDays().map(day => hevyPlanForDay(day, week, profile));
   if (refresh) {
-    for (const plan of plans) hevyRuntimeRoutines[plan.routineId] = await hevyFetchRoutineFresh(plan.routineId);
+    await hevyImportHistoryForSync(profile);
+    hevyUpdatePerformanceReferences(profile);
+    for (const day of hevyActiveDays()) {
+      const id = profile.dayRoutines?.[String(day.id)];
+      if (!id) continue;
+      const routine = await hevyFetchRoutineFresh(id);
+      hevyRuntimeRoutines[id] = routine;
+      hevyReconcileOccurrences(profile, day, routine);
+    }
+    hevySave(profile);
     const refreshedErrors = hevyValidateSetup(profile);
     if (refreshedErrors.length) {
       renderHevyExerciseMappings(); renderHevyDayMappings(); renderHevyControls();
@@ -1009,17 +1016,14 @@ async function hevyReviewAllRoutines(refresh = true) {
     }
     // Plan against the freshly loaded notes and exercise order, not a stale
     // cached routine, so a new review cannot overwrite newer coaching notes.
-    plans = hevyActiveDays().map(day => hevyPlanForDay(day, week, profile));
   }
+  const errors = hevyValidateSetup(profile);
+  if (errors.length) throw new Error(errors.join(' '));
+  const plans = hevyActiveDays().map(day => hevyPlanForDay(day, week, profile));
   const rows = [];
   const conflicts = [];
-  const snapshots = profile.routineSnapshots || {};
   for (const plan of plans) {
     const current = plan.routine;
-    const prior = snapshots[plan.routineId];
-    if (prior && hevyStableString(current) !== hevyStableString(prior)) {
-      conflicts.push(plan.routine.title + " was changed in Hevy since its last accepted snapshot.");
-    }
     plan.routine = current;
     const merged = hevyMergeRoutine(plan);
     const projectedCurrent = hevyRoutineWriteProjection(current);
@@ -1034,8 +1038,7 @@ async function hevyReviewAllRoutines(refresh = true) {
   }
   hevyPreview = { week, rows, conflicts };
   hevyRenderPreview(rows, conflicts);
-  if (!conflicts.length) hevySetStatus("Preview ready. No routine has been changed yet.");
-  else hevySetStatus("Sync blocked by a Hevy routine conflict. Review the red items.", true);
+  hevySetStatus("Preview ready. No routine has been changed yet.");
   return hevyPreview;
 }
 
@@ -1065,12 +1068,13 @@ async function hevyApplyPreview(enable) {
       hevyStableString(plan.assignments) !== hevyStableString(reviewed.assignments);
   })) throw new Error("The plan or mappings changed after preview. Review the routines again before syncing.");
   const fresh = [];
-  const oldSnapshots = profile.routineSnapshots || {};
   for (const row of hevyPreview.rows) {
     const current = await hevyFetchRoutineFresh(row.plan.routineId);
-    const expected = oldSnapshots[row.plan.routineId] || row.current;
-    if (hevyStableString(current) !== hevyStableString(expected)) throw new Error(row.plan.routine.title + " changed after preview. Review again before syncing.");
-    const plan = { ...row.plan, routine: current };
+    hevyRuntimeRoutines[row.plan.routineId] = current;
+    const day = hevyActiveDays().find(day => String(day.id) === row.plan.dayId);
+    const issues = hevyReconcileOccurrences(profile, day, current);
+    if (issues.length) throw new Error(issues.join(' '));
+    const plan = hevyPlanForDay(day, hevyPreview.week, profile);
     const merged = hevyMergeRoutine(plan);
     fresh.push({ ...row, plan, current, merged, changed: hevyStableString(hevyRoutineWriteProjection(current)) !== hevyStableString(hevyRoutineWriteProjection(merged)) });
   }
@@ -1149,8 +1153,14 @@ async function hevySyncAll(reason = "manual") {
     hevyPreview = null;
     $('#hevyEnableSync').hidden = true;
     $('#hevyReviewRemoteChanges').hidden = true;
-    hevySetStatus("Reading current routines and workouts from Hevy…");
-    const outcomes = await hevyRefreshAllFromHevy(profile);
+    hevySetStatus("Importing Hevy performance before calculating prescriptions…");
+    // Do not send prescriptions based on stale performance if history fails.
+    await hevyImportHistoryForSync(profile);
+    hevyUpdatePerformanceReferences(profile);
+    delete profile.routineTargets; // Migrate the obsolete inbound-prescription cache.
+    hevySave(profile);
+    hevySetStatus('Sending the app’s prescriptions to matched Hevy routines…');
+    const outcomes = await hevySyncPrescriptions(profile);
     const failures = outcomes.filter(result => result.error).map(result => result.error);
     profile.lastSync = new Date().toISOString();
     profile.syncStatus = failures.length ? "partial" : "success";
@@ -1160,7 +1170,7 @@ async function hevySyncAll(reason = "manual") {
     renderToday();
     renderHistory();
     renderHevyDayMappings();
-    hevySetStatus(failures.length ? "Hevy refresh partially completed. " + failures.join(" ") : "Refreshed all mapped routine targets and workout history from Hevy.", failures.length > 0);
+    hevySetStatus(failures.length ? "Sync partially completed. " + failures.join(" ") : "Synced Hevy performance and sent the app’s prescriptions to all mapped days.", failures.length > 0);
   } catch (error) {
     const profile = hevyMeta();
     if (profile) {
@@ -1175,70 +1185,84 @@ async function hevySyncAll(reason = "manual") {
     renderHevyControls();
   }
 }
-// Import routine prescriptions and completed workout sets from Hevy. This
-// inbound path deliberately contains no routine PUT or other API write.
-async function hevyRefreshAllFromHevy(profile) {
+// Only completed Hevy sets establish the strength reference. Routine targets
+// are output from this app, and must never become its training input.
+function hevyUpdatePerformanceReferences(profile, now = Date.now()) {
+  const prefix = 'hevy:' + encodeURIComponent(String(profile.accountId)) + ':';
+  const cutoff = Date.parse(profile.importedRangeStart);
+  const performance = {};
+  for (const exercise of hevyActiveExercises()) {
+    const weeklyBest = Array(6).fill(null);
+    for (const set of state.log) {
+      const date = Date.parse(set.date), estimate = Number(set.e1rm);
+      if (set.exId !== exercise.id || !String(set.hevySourceKey || '').startsWith(prefix) ||
+          date < cutoff || date > now || !Number.isFinite(date) || !(estimate > 0) || !Number.isFinite(estimate)) continue;
+      const week = Math.floor((now - date) / (7 * 86400000));
+      if (week < 6) weeklyBest[week] = Math.max(weeklyBest[week] || 0, estimate);
+    }
+    const reference = Math.max(...weeklyBest.map(value => value || 0));
+    if (!reference) continue; // No recent measurements: preserve the existing TM.
+    exercise.tm = reference;
+    performance[String(exercise.id)] = { reference, weeklyBest,
+      changePercent: weeklyBest[0] && weeklyBest[1] ? (weeklyBest[0] / weeklyBest[1] - 1) * 100 : null };
+  }
+  profile.performance = performance;
+  persist();
+  hevySave(profile);
+}
+
+function hevyReconcileOccurrences(profile, day, routine) {
+  const dayId = String(day.id), occurrences = {}, taken = new Set(), issues = [];
+  (state.templates[dayId] || []).forEach((item, itemIndex) => {
+    const exercise = state.exercises.find(ex => ex.id === item.exId);
+    const expected = profile.exerciseMap?.[String(item.exId)];
+    const candidates = (routine.exercises || []).map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => expected && String(entry.exercise_template_id) === String(expected));
+    const saved = profile.dayOccurrences?.[dayId]?.[String(itemIndex)];
+    const occurrence = saved != null && candidates.some(candidate => candidate.index === Number(saved)) ? Number(saved)
+      : candidates.length === 1 ? candidates[0].index : null;
+    if (!exercise || occurrence == null || taken.has(occurrence)) {
+      issues.push('Match ' + (exercise?.name || 'the missing exercise') + ' in ' + day.name + ' manually.');
+      return;
+    }
+    taken.add(occurrence);
+    occurrences[String(itemIndex)] = occurrence;
+  });
+  profile.dayOccurrences = { ...(profile.dayOccurrences || {}), [dayId]: occurrences };
+  return issues;
+}
+
+async function hevySyncPrescriptions(profile) {
   const days = hevyActiveDays();
-  const outcomes = await Promise.all(days.map(async day => {
+  const week = Number($('#week').value) || 1;
+  const outcomes = [];
+  for (const day of days) {
     const dayId = String(day.id);
     const routineId = String(profile.dayRoutines?.[dayId]);
     try {
-      if (!profile.dayRoutines?.[dayId]) return { dayId, error: 'Choose the Hevy routine for ' + day.name + '.' };
+      if (!profile.dayRoutines?.[dayId]) throw new Error('Choose the Hevy routine for ' + day.name + '.');
+      if (days.some(other => String(other.id) !== dayId && String(profile.dayRoutines?.[String(other.id)]) === routineId)) {
+        throw new Error('Assign ' + day.name + ' its own Hevy routine.');
+      }
       const routine = await hevyFetchRoutineFresh(routineId);
       hevyRuntimeRoutines[routineId] = routine;
-      // A successful read replaces the day's cached targets. Only a failed read
-      // keeps the old day; removed/invalid remote sets must not masquerade as current.
-      const targets = {};
-      const issues = [];
-      const occurrences = {}, taken = new Set();
-      (state.templates[dayId] || []).forEach((item, itemIndex) => {
-        const exercise = state.exercises.find(ex => ex.id === item.exId);
-        const savedOccurrence = profile.dayOccurrences?.[dayId]?.[String(itemIndex)];
-        const expectedTemplate = profile.exerciseMap?.[String(item.exId)];
-        const candidates = (routine.exercises || []).map((entry, index) => ({ entry, index }))
-          .filter(({ entry }) => expectedTemplate && String(entry.exercise_template_id) === String(expectedTemplate));
-        const saved = savedOccurrence == null ? null : Number(savedOccurrence);
-        const occurrence = saved != null && candidates.some(candidate => candidate.index === saved) ? saved
-          : candidates.length === 1 ? candidates[0].index : null;
-        const remote = routine.exercises?.[occurrence];
-        if (!exercise || !expectedTemplate || occurrence == null || taken.has(occurrence) || !remote) {
-          issues.push("Mapping for " + (exercise?.name || "an exercise") + " in " + day.name + " needs review.");
-          return;
-        }
-        taken.add(occurrence);
-        occurrences[String(itemIndex)] = occurrence;
-        const sets = (remote.sets || [])
-          .filter(set => String(set.type || "normal").toLowerCase() === "normal")
-          .map(set => ({
-            weight: Number(set.weight_kg) * (state.unit === "lb" ? 2.2046226218 : 1),
-            reps: Number(set.reps),
-          }))
-          .filter(set => Number.isFinite(set.weight) && set.weight >= 0 && Number.isInteger(set.reps) && set.reps > 0);
-        if (sets.length) targets[String(itemIndex)] = sets;
-        else issues.push("No valid normal sets for " + exercise.name + " in " + day.name + '.');
+      const issues = hevyReconcileOccurrences(profile, day, routine);
+      if (issues.length) throw new Error(issues.join(' '));
+      const plan = hevyPlanForDay(day, week, profile);
+      const merged = hevyMergeRoutine(plan);
+      const changed = hevyStableString(hevyRoutineWriteProjection(routine)) !== hevyStableString(hevyRoutineWriteProjection(merged));
+      if (changed) await hevyRequest('/api/hevy/routines/' + encodeURIComponent(routineId), {
+        method: 'PUT', body: JSON.stringify({ routine: hevyRoutineWriteProjection(merged) }),
       });
-      profile.routineTargets = { ...(profile.routineTargets || {}), [dayId]: targets };
-      profile.dayOccurrences = { ...(profile.dayOccurrences || {}), [dayId]: occurrences };
-      profile.routineSnapshots = { ...(profile.routineSnapshots || {}), [routineId]: routine };
+      hevyRuntimeRoutines[routineId] = changed ? await hevyFetchRoutineFresh(routineId) : routine;
+      profile.routineSnapshots = { ...(profile.routineSnapshots || {}), [routineId]: hevyRuntimeRoutines[routineId] };
       hevySave(profile);
-      return issues.length ? { dayId, error: issues.join(" ") } : { dayId };
+      outcomes.push({ dayId, changed });
     } catch (error) {
-      return { dayId, error: "Could not refresh " + day.name + ": " + error.message };
+      outcomes.push({ dayId, error: 'Could not sync ' + day.name + ': ' + error.message });
     }
-  }));
-  try {
-    await hevyImportHistoryForSync(profile);
-    outcomes.push({ history: true });
-  } catch (error) {
-    outcomes.push({ error: "Could not refresh workout history: " + error.message });
   }
   return outcomes;
-}
-
-function hevyRoutineTargetForDay(dayId, itemIndex) {
-  const profile = hevyMeta();
-  if (!profile || String(profile.accountId) !== String(hevyRuntimeAccount)) return null;
-  return profile.routineTargets?.[String(dayId)]?.[String(itemIndex)] || null;
 }
 
 async function hevyImportHistoryForSync(profile) {
@@ -1305,11 +1329,11 @@ function renderHevyControls() {
   $('#hevyAutoMatch').disabled = hevySyncBusy;
   $('#hevyPreview').disabled = hevySyncBusy || errors.length > 0;
   $("#hevyTodaySync").disabled = hevySyncBusy;
-  $("#hevyTodaySync").textContent = hevySyncBusy ? "Refreshing from Hevy…" : "Refresh all days from Hevy";
+  $("#hevyTodaySync").textContent = hevySyncBusy ? "Syncing Hevy…" : "Sync all days with Hevy";
   $('#hevyRefreshFromSettings').disabled = hevySyncBusy;
   const summary = $('#hevyAutoMatchSummary');
   summary.textContent = errors.length ? errors.length + ' setup issues need attention. Review the red items below.' :
-    hevyActiveExercises().length + ' exercises and ' + hevyActiveDays().length + ' days matched. Refresh from Hevy to import current data.';
+    hevyActiveExercises().length + ' exercises and ' + hevyActiveDays().length + ' days matched. Sync imports performance, then sends app prescriptions.';
   summary.className = errors.length ? 'tiny hevy-warning' : 'tiny good';
 }
 function hevySaveImportSummary(records, summary, count, setCount) {

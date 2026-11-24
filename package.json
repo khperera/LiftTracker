@@ -1,6 +1,6 @@
 {
   "name": "lifttracker",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "scripts": {
     "test:load-spacing": "node --test tests/load-spacing.test.cjs",
     "test:hevy": "python3 -m unittest tests.test_hevy_server && node --test tests/hevy-client.test.cjs tests/db-hevy.test.cjs tests/data-export.test.cjs",

@@ -35,9 +35,11 @@ Exercise and day mappings are stored locally per Hevy account and survive app re
 
 The normal LiftTracker **Export** includes a versioned, whitelisted copy of each Hevy account's exercise, day-to-routine, and routine-occurrence mappings. Importing a file with mappings restores them under their account IDs but clears saved routine snapshots and sync approval; reconnect and review setup before syncing. Importing an older file without a Hevy mapping section leaves existing mappings unchanged. API keys, routine snapshots, and cached workout data are never included in the mapping backup.
 
-Setup preselects the closest Hevy exercise-name match for each active LiftTracker exercise, prioritizing templates used in the user's routines. Review and edit each selection before saving; a suggestion alone does not count as confirmation. Then map each active training day to a distinct Hevy routine. Repeated exercises require selecting their specific routine occurrence. No routine is changed until all mappings are complete and the user reviews the full preview.
+Connecting automatically saves unique exercise and day matches; ambiguous matches need manual selection. Each training day maps to a distinct Hevy routine. Missing exercises must be added in Hevy manually. Connecting never changes routines; pressing **Sync all days with Hevy** starts the import, calculation and routine updates. Previewing the outgoing plan is optional.
 
-The first confirmed sync prepares every mapped routine for the selected week. Each mapped exercise receives the Today top-set prescription, followed by the remaining template set slots as five-rep mini sets at the 13-rep-derived load. LiftTracker adds its target RPE and week to each mapped exercise's notes, replacing only its previous managed RPE line while preserving other notes, warmups, special sets, rest times, supersets, and unrelated exercises. Sync is manual: press **Sync Hevy now** on Today to update all mapped routines for the selected week. Conflicts stop a batch before any write. Hevy saves routines one at a time, so a connection failure during saving can leave some routines updated. Sync updates routines; it does not create completed workouts or launch Hevy.
+Sync first imports completed Hevy sets. Their best e1RM in the selected 1–6 week window replaces each mapped exercise's strength reference, even if the prior local TM was higher. Weekly best e1RMs show recent increases or decreases; missing measurements retain the existing TM. Routine target weights never establish strength. The app then determines sets, reps, RPE and plate-rounded loads from its templates and schedules. Each exercise receives the Today top set plus template sets minus one five-rep mini sets at the 13-rep-derived load. Managed RPE notes are updated while other notes, warmups, special sets, rest times, supersets and unrelated exercises are preserved.
+
+Routine differences and old snapshots do not block sync. Each routine is freshly read and uniquely reordered exercises are matched by template ID before updating. A missing or ambiguous exercise is flagged red for manual correction and its day is skipped; other matched days can sync. A history read failure prevents all routine writes. Routine saves happen individually, so a save failure can leave other days updated. Repeating an unchanged sync sends no redundant updates. Sync changes routines, not completed workouts.
 
 Hevy history import is manual from the **Import Hevy history & close week** button on Today or the matching Settings button. Choose a 1–6 week lookback (default 6, matching LiftTracker's 42-day rolling e1RM window). The app fetches at most 1,000 recent workouts (100 pages of 10), then imports eligible mapped working sets whose workout dates fall in that range. It uses the set's Hevy RPE when valid, otherwise RPE 10, and computes e1RM with LiftTracker's existing formula. These sets are added to the normal History log and are persisted in SQLite with stable account/workout/exercise-occurrence/set IDs; repeating an import updates changed sets and removes deleted sets within the covered range without duplicating them or touching manual logs. Previously imported records outside the refreshed range remain in the log.
 
@@ -53,16 +55,14 @@ The browser companion forgets a session key when it exits or when you choose **F
 
 ## Android backups and Hevy setup
 
-On Today, **Refresh all days from Hevy** reads current routine weights/reps and
-completed workout history, including PRs and edits. It does not write to Hevy.
-A day that cannot be refreshed keeps its previous targets while other days update.
-The separate review-and-push controls in Settings still require an explicit action.
-Refresh never requires approval to push a local plan, and connecting or matching
-does not run that outgoing conflict check. Fresh Hevy targets replace cached
-targets even when their weights/reps differ; reordered unique exercises are
-matched by their Hevy template IDs. Workout history is reconciled only within
-the fetched lookback window, preserving older imported history. The outgoing
-controls are grouped under **Advanced: send local prescriptions to Hevy**.
+**Sync all days with Hevy** imports performance first and sends the app's
+prescriptions second. Hevy owns completed workout measurements; LiftTracker owns
+the training plan. The obsolete routine-target cache is removed on sync, and
+Today always displays the app's calculated prescription. History is reconciled
+only within the fetched lookback window, preserving older imported history and
+manual logs. Weekly trends compare the last seven days with the preceding seven;
+no comparison is shown without measurements in both periods. Repeating sync
+does not apply a percentage increase again or advance the program week.
 
 On Android, **Export** opens the system Save dialog. Choose Downloads and save
 the JSON file. Backups are staged in app cache so a large training history does
@@ -70,15 +70,10 @@ not exceed Android's saved-activity message limit. Cancelling removes the
 temporary file. The staged backup also survives an app process restart while
 the picker is open.
 
-Connecting to Hevy automatically fills unique exercise and training-day matches
-and reviews all mapped routines. Saved choices are preserved. Similar variants,
-repeated occurrences, missing exercises and remote-edit conflicts appear in red.
-Missing exercises must be added manually in Hevy, then refreshed in LiftTracker.
-Review the proposed weights/reps/RPE and press **Sync all days** to update the
-whole mapped batch. Repeating an unchanged sync sends no duplicate updates.
-Warmups, special sets and user notes are retained. External edits stop the batch
-until you review the latest Hevy versions; matching and review alone never write
-to Hevy.
+Saved mappings and connection details survive app updates. Similar variants,
+repeated occurrences and missing exercises appear in red for manual correction.
+Changes to routine weights, reps or notes are accepted as the fresh merge base,
+without a remote-conflict approval step.
 
 SQLite and chart dependencies are bundled under `assets/vendor` so local,
 file-based and Android use work offline. Regenerate them from the pinned npm
