@@ -53,3 +53,29 @@ test("Android export fails clearly if the native save plugin is missing", async 
   assert.match(h.alerts[0], /Export is unavailable in this app build/);
   assert.equal(h.writes.length, 0);
 });
+
+test("repeated taps open only one Android picker and cancellation re-enables Export", async () => {
+  let finish;
+  const h = createContext({ saveBackup: () => new Promise(resolve => { finish = resolve; }) });
+  const button = { disabled: false };
+  h.ctx.document.getElementById = () => button;
+  const pending = vm.runInContext("exportData()", h.ctx);
+  await vm.runInContext("exportData()", h.ctx);
+  assert.equal(h.writes.length, 1);
+  assert.equal(button.disabled, true);
+  finish({ cancelled: true });
+  await pending;
+  assert.equal(button.disabled, false);
+  assert.deepEqual(h.alerts, []);
+});
+
+test("serialization failure reports the error and leaves Export available", async () => {
+  const h = createContext();
+  const button = { disabled: false };
+  h.ctx.document.getElementById = () => button;
+  h.ctx.hevyMappingBackup = () => { throw new Error('Invalid mapping data'); };
+  await vm.runInContext('exportData()', h.ctx);
+  assert.equal(button.disabled, false);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(h.alerts, ['Export failed: Invalid mapping data']);
+});

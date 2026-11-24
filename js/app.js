@@ -1,18 +1,34 @@
 /* ---------- Tab Navigation ---------- */
-const APP_THEME_KEY = 'lifttracker_theme';
-const APP_THEMES = ['forest', 'graphite', 'midnight'];
 
 function applyAppTheme(theme) {
   const selectedTheme = APP_THEMES.includes(theme) ? theme : 'forest';
   document.documentElement.dataset.theme = selectedTheme;
   try { localStorage.setItem(APP_THEME_KEY, selectedTheme); } catch (_) {}
 
-  const themeColors = { forest: '#153E35', graphite: '#111317', midnight: '#0b1220' };
   const themeColorMeta = $('meta[name="theme-color"]');
-  if (themeColorMeta) themeColorMeta.content = themeColors[selectedTheme];
+  if (themeColorMeta) themeColorMeta.content = APP_THEME_CATALOG[selectedTheme].chrome;
 
   const themeSelect = $('#themeSelect');
   if (themeSelect) themeSelect.value = selectedTheme;
+  document.querySelectorAll('.theme-choice').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.themeChoice === selectedTheme));
+  });
+}
+
+function renderThemeChoices() {
+  $('#themeChoices').innerHTML = APP_THEMES.map(id => {
+    const theme = APP_THEME_CATALOG[id];
+    return `<button type="button" class="theme-choice" data-theme-choice="${id}" aria-pressed="false"
+      style="--preview-bg:${theme.bg};--preview-card:${theme.card};--preview-accent:${theme.accent}">
+      <span class="theme-preview" aria-hidden="true"><span class="theme-preview-nav"></span><span class="theme-preview-panel"><i></i><i></i><i></i></span></span>
+      <span class="theme-choice-name">${theme.name}<span class="theme-check" aria-hidden="true">✓</span></span>
+      <span class="theme-choice-detail">${theme.detail}</span>
+    </button>`;
+  }).join('');
+  document.querySelectorAll('.theme-choice').forEach(button => {
+    button.onclick = () => applyAppTheme(button.dataset.themeChoice);
+  });
+  applyAppTheme(document.documentElement.dataset.theme);
 }
 
 function renderTabs() {
@@ -108,6 +124,7 @@ function setupEventListeners() {
   $('#importFile').onchange = importData;
 
   // Appearance is a device-local preference, independent of training data.
+  renderThemeChoices();
   $('#themeSelect').onchange = () => applyAppTheme($('#themeSelect').value);
 }
 

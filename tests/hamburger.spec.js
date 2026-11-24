@@ -7,6 +7,7 @@ test.describe('Hamburger Menu', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto(APP_URL);
     await page.waitForSelector('#hamburgerBtn');
+    await page.waitForFunction(() => typeof document.querySelector('#exportBtn').onclick === 'function');
   });
 
   test('menu starts hidden on page load', async ({ page }) => {
@@ -74,8 +75,7 @@ test.describe('Hamburger Menu', () => {
     { page: 'exercises',       sectionId: 'page-exercises' },
     { page: 'history',         sectionId: 'page-history' },
     { page: 'settings',        sectionId: 'page-settings' },
-    { page: 'rpe-schedule',    sectionId: 'page-rpe-schedule' },
-    { page: 'rep-progression', sectionId: 'page-rep-progression' },
+    { page: 'progression',     sectionId: 'page-progression' },
     { page: 'analytics',       sectionId: 'page-analytics' },
     { page: 'planner',         sectionId: 'page-planner' },
   ];

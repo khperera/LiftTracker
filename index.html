@@ -5,17 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LiftTracker</title>
 <meta name="theme-color" content="#153E35" />
-<script>
-  try {
-    const savedTheme = localStorage.getItem('lifttracker_theme');
-    const theme = ['graphite', 'midnight'].includes(savedTheme) ? savedTheme : 'forest';
-    document.documentElement.dataset.theme = theme;
-    const themeColors = { forest: '#153E35', graphite: '#111317', midnight: '#0b1220' };
-    document.querySelector('meta[name="theme-color"]').content = themeColors[theme];
-  } catch (_) {
-    document.documentElement.dataset.theme = 'forest';
-  }
-</script>
+<script src="js/themes.js"></script>
 <link rel="icon" type="image/svg+xml" href="assets/lifttracker-icon.svg" />
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32x32.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
@@ -63,7 +53,7 @@
       </div>
       <div class="card">
         <label>Hevy</label>
-        <button id="hevyTodaySync">Set up Hevy sync</button>
+        <button id="hevyTodaySync">Refresh all days from Hevy</button>
         <button id="hevyTodayImport">Import Hevy history &amp; close week</button>
         <div id="hevyCurrentState" class="tiny" aria-live="polite">Checking saved Hevy state…</div>
       </div>
@@ -122,12 +112,14 @@
     </div>
     <div class="card">
       <h3>Exercises</h3>
+      <div class="table-scroll" role="region" aria-label="Exercises table" tabindex="0">
       <table id="exTable">
         <thead>
           <tr><th>Name</th><th>Category</th><th>TM</th><th>Rep Range</th><th></th></tr>
         </thead>
         <tbody></tbody>
       </table>
+      </div>
     </div>
   </section>
 
@@ -135,12 +127,14 @@
   <section id="page-history" hidden>
     <div class="card">
       <h3>Recent Sets</h3>
+      <div class="table-scroll" role="region" aria-label="Recent sets table" tabindex="0">
       <table id="logTable">
         <thead>
           <tr><th>Date</th><th>Exercise</th><th>W×R@RPE</th><th>e1RM</th><th></th></tr>
         </thead>
         <tbody></tbody>
       </table>
+      </div>
     </div>
   </section>
 
@@ -181,19 +175,26 @@
         <div id="hevyKeyState" class="tiny" aria-live="polite">Checking key storage…</div>
         <div class="row"><button id="hevyConnect">Connect and load my Hevy routines</button><span id="hevyStatus" class="tiny">Not connected</span></div>
         <div id="hevyWizard" hidden>
+          <div class="card hevy-auto-setup">
+            <h4>Match and sync every training day</h4>
+            <p class="tiny">Unique exercise and day matches are filled automatically when you connect. Existing choices are kept. Red items need review; ambiguous matches are left for you to choose.</p>
+            <button id="hevyAutoMatch">Auto-match exercises &amp; days</button>
+            <div id="hevyAutoMatchSummary" class="tiny" aria-live="polite"></div>
+          </div>
           <h4>1. Confirm exercise matches</h4>
-          <p class="tiny">The closest exercise name is preselected, prioritizing Hevy exercises already used in your routines. Check each match and change it if needed; saving these choices confirms them.</p>
+          <p class="tiny">Unique strong matches are saved automatically. Red rows need your choice. Check suggested movements and save any corrections below.</p>
           <div id="hevyExerciseMappings"></div>
           <button id="hevySaveExerciseMap">Save exercise matches</button>
           <h4>2. Map active training days to routines</h4>
-          <p class="tiny">Each active day needs its own Hevy routine. If a routine repeats an exercise, choose the exact occurrence for each LiftTracker exercise.</p>
+          <p class="tiny">Days are matched by name and exercise coverage. Each day needs its own Hevy routine. If an exercise appears more than once in a routine, choose its exact occurrence.</p>
           <div id="hevyDayMappings"></div>
           <button id="hevySaveDayMap">Save day and occurrence matches</button>
           <h4>3. Review the full sync</h4>
           <p class="tiny">Review every routine before the first write. LiftTracker will prepare all mapped routines for the selected week. Each exercise gets one prescribed top set, then template sets minus one five-rep mini sets at the load derived from 13 reps. Warmups and special sets stay intact.</p>
-          <button id="hevyPreview">Review all mapped routines</button>
+          <button id="hevyPreview">Check all days for differences</button>
           <div id="hevyPreviewResults" class="tiny" aria-live="polite"></div>
-          <button id="hevyEnableSync" hidden>Confirm initial sync for all routines</button>
+          <button id="hevyReviewRemoteChanges" hidden>Review latest Hevy versions</button>
+          <button id="hevyEnableSync" hidden>Sync all mapped days</button>
           <p class="tiny">Routine updates happen only when you press the Hevy button on Today or confirm the initial sync below.</p>
           <button id="hevyResetSetup">Clear mappings and start over</button>
           <p class="tiny">Sync updates Hevy routines; it does not create a completed workout or launch Hevy. Conflicts stop the batch before any write. Hevy saves routines one at a time, so a connection failure during saving can leave some routines updated; check status and review again before retrying.</p>
@@ -207,13 +208,18 @@
       </div>
       <div class="card">
         <h3>Appearance</h3>
-        <label for="themeSelect">Dark palette</label>
+        <p class="tiny">Find your training atmosphere. Seven skins, saved on this device.</p>
+        <div id="themeChoices" class="theme-choices" role="group" aria-label="Theme previews"></div>
+        <label for="themeSelect">Theme</label>
         <select id="themeSelect">
           <option value="forest">Forest</option>
           <option value="graphite">Graphite</option>
           <option value="midnight">Midnight blue</option>
+          <option value="neon">Neon</option>
+          <option value="ember">Ember</option>
+          <option value="porcelain">Porcelain</option>
+          <option value="orchid">Orchid</option>
         </select>
-        <p class="tiny">Choose the dark palette that suits your setup. Saved on this device.</p>
       </div>
     </div>
   </section>
@@ -371,12 +377,14 @@
     <!-- Per-exercise aggregate table -->
     <div class="card">
       <h4>Exercise Summary (selected period)</h4>
+      <div class="table-scroll" role="region" aria-label="Analytics table" tabindex="0">
       <table id="analyticsTable">
         <thead>
           <tr><th>Exercise</th><th>Category</th><th>Best e1RM</th><th>Start e1RM</th><th>End e1RM</th><th>% Change</th><th>Sets Logged</th></tr>
         </thead>
         <tbody></tbody>
       </table>
+      </div>
     </div>
   </section>
   <section id="page-planner" hidden aria-label="14-day concurrent training recovery planner">
@@ -384,10 +392,11 @@
   </section>
 </main>
 
-<!-- CDN dependencies -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-dragdata@2.2.4/dist/chartjs-plugin-dragdata.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+<!-- Bundled dependencies keep saved workouts and charts available offline. -->
+<script src="assets/vendor/chart.umd.js"></script>
+<script src="assets/vendor/chartjs-plugin-dragdata.min.js"></script>
+<script src="assets/vendor/sql-wasm.js"></script>
+<script src="assets/vendor/sql-wasm-binary.js"></script>
 
 <!-- App code in dependency order -->
 <script src="js/state.js"></script>

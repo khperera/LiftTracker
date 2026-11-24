@@ -52,53 +52,62 @@ function buildExportPayload() {
 }
 
 async function exportData() {
-  const dataStr = JSON.stringify(buildExportPayload(), null, 2);
-  const filename = `lifttracker-${new Date().toISOString().split('T')[0]}.json`;
-  const blob = new Blob([dataStr], { type: 'application/json' });
+  const button = document.getElementById?.('exportBtn');
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    const dataStr = JSON.stringify(buildExportPayload(), null, 2);
+    const filename = `lifttracker-${new Date().toISOString().split('T')[0]}.json`;
+    const blob = new Blob([dataStr], { type: 'application/json' });
 
-  // Android: use the system document picker so the user can save in Downloads
-  // or another visible location. App-private Android/data storage is not used.
-  if (window.Capacitor?.getPlatform?.() === 'android') {
-    const exporter = window.Capacitor?.Plugins?.BackupExport;
-    if (!exporter?.saveBackup) {
-      alert('Export is unavailable in this app build. Update the app and try again.');
+    // Android: use the system document picker so the user can save in Downloads
+    // or another visible location. App-private Android/data storage is not used.
+    if (window.Capacitor?.getPlatform?.() === 'android') {
+      const exporter = window.Capacitor?.Plugins?.BackupExport;
+      if (!exporter?.saveBackup) {
+        alert('Export is unavailable in this app build. Update the app and try again.');
+        return;
+      }
+      try {
+        const result = await exporter.saveBackup({ filename, content: dataStr });
+        if (result?.cancelled) return;
+        alert(`Backup saved as ${filename}. Choose Downloads in the Android save dialog to keep it in your Downloads folder.`);
+      } catch (e) {
+        alert(`Export failed: ${e.message || 'Android could not save the backup.'}`);
+      }
       return;
     }
-    try {
-      const result = await exporter.saveBackup({ filename, content: dataStr });
-      if (result?.cancelled) return;
-      alert(`Backup saved as ${filename}. Choose Downloads in the Android save dialog to keep it in your Downloads folder.`);
-    } catch (e) {
-      alert(`Export failed: ${e.message || 'Android could not save the backup.'}`);
-    }
-    return;
-  }
 
-  // Web Share API (Android share sheet, iOS share sheet).
-  if (navigator.canShare) {
-    const file = new File([blob], filename, { type: 'application/json' });
-    if (navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: 'LiftTracker Data' });
-        return;
-      } catch (e) {
-        if (e.name === 'AbortError') return;
+    // Web Share API (Android share sheet, iOS share sheet).
+    if (navigator.canShare) {
+      const file = new File([blob], filename, { type: 'application/json' });
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: 'LiftTracker Data' });
+          return;
+        } catch (e) {
+          if (e.name === 'AbortError') return;
+        }
       }
     }
-  }
 
-  // Desktop browsers: standard blob URL download.
-  try {
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  } catch (e) {
-    alert('Export failed: ' + e.message);
+    // Desktop browsers: standard blob URL download.
+    try {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      alert('Export failed: ' + e.message);
+    }
+  } catch (error) {
+    alert('Export failed: ' + error.message);
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -108,9 +117,24 @@ async function importData(event) {
 
   const originalState = JSON.parse(JSON.stringify(state));
   let stateReplaced = false;
+  let statePersisted = false;
   try {
     const text = await file.text();
     const importedData = JSON.parse(text);
+    if (!importedData || !Array.isArray(importedData.exercises) || !Array.isArray(importedData.log) ||
+        !importedData.templates || typeof importedData.templates !== 'object' ||
+        Array.isArray(importedData.templates) ||
+        Object.values(importedData.templates).some(items => !Array.isArray(items))) {
+      throw new Error('Invalid workout backup structure');
+    }
+    // Reject malformed sets before writing SQLite. Previously a rendering
+    // failure after persist() left bad data saved despite the import error.
+    if (importedData.log.some(set => !set ||
+        !Number.isFinite(set.weight) || !Number.isFinite(set.reps) ||
+        !Number.isFinite(set.rpe) || !Number.isFinite(set.e1rm) ||
+        !Number.isFinite(Date.parse(set.date)))) {
+      throw new Error('The backup contains an invalid logged set');
+    }
     const includesHevyMappings = Object.prototype.hasOwnProperty.call(importedData || {}, 'hevyMappings');
     const hevyMappings = includesHevyMappings ? importedData.hevyMappings : null;
     if (includesHevyMappings && typeof hevyValidateMappingBackup !== 'function') {
@@ -155,6 +179,7 @@ async function importData(event) {
       if (includesHevyMappings) hevyValidateMappingBackup(hevyMappings, state);
 
       persist();
+      statePersisted = true;
       if (includesHevyMappings) hevyRestoreMappingBackup(hevyMappings);
       if (typeof hevyRequireMappingReview === 'function') hevyRequireMappingReview();
 
@@ -179,6 +204,7 @@ async function importData(event) {
     if (stateReplaced) {
       Object.keys(state).forEach(key => { delete state[key]; });
       Object.assign(state, originalState);
+      if (statePersisted) persist();
     }
     alert('Error importing file: ' + error.message);
   }

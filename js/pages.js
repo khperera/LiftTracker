@@ -73,7 +73,7 @@ function renderToday() {
     return;
   }
 
-  templateItems.forEach(item => {
+  templateItems.forEach((item, itemIndex) => {
     const exercise = state.exercises.find(ex => ex.id === item.exId);
     if (!exercise) return;
 
@@ -81,10 +81,17 @@ function renderToday() {
     const scheduledRPE = getRPEForExercise(week, dayId, exercise.cat);
 
     // Get target reps from rep progression
-    const targetReps = calculateTargetReps(exercise.id, week, dayId, exercise.cat);
+    let targetReps = calculateTargetReps(exercise.id, week, dayId, exercise.cat);
 
     let prescribedLoad = prescribeLoad(exercise.tm, targetReps, scheduledRPE, state.unit, state.settings.minJump);
     let prescribedSets = item.sets;
+    const hevyTarget = typeof hevyRoutineTargetForDay === 'function' ? hevyRoutineTargetForDay(dayId, itemIndex) : null;
+    const hevyTargetSummary = hevyTarget?.length ? hevyTarget.map(set => fmt(set.weight) + ' x ' + set.reps).join('; ') : '';
+    if (hevyTarget?.length) {
+      prescribedLoad = hevyTarget[0].weight;
+      targetReps = hevyTarget[0].reps;
+      prescribedSets = hevyTarget.length;
+    }
 
     let prescribedSets_myo = 13;
     let prescribedLoad_myo = prescribeLoad(exercise.tm, prescribedSets_myo, scheduledRPE, state.unit, state.settings.minJump);
@@ -95,7 +102,7 @@ const exerciseCard = document.createElement('div');
       <div class="row" style="justify-content: space-between; align-items: center;">
       <div>
         <div><strong>${exercise.name}</strong> <span class="pill">${exercise.cat}</span></div>
-        <div class="tiny">TM ${fmt(exercise.tm)} ${state.unit} • Expected: <b>${fmt(prescribedLoad)}</b> × ${targetReps} × ${prescribedSets} @ RPE ${scheduledRPE}${scheduledRPE !== item.rpe ? "" : ''}${targetReps !== item.reps ? '' : ''}</div>
+        <div class="tiny">TM ${fmt(exercise.tm)} ${state.unit} - ${hevyTarget?.length ? 'Hevy routine sets' : 'Expected'}: <b>${hevyTarget?.length ? hevyTargetSummary : fmt(prescribedLoad) + ' x ' + targetReps + ' x ' + prescribedSets}</b> @ RPE ${scheduledRPE}${hevyTarget?.length ? ' (synced from Hevy)' : ''}</div>
         <div class="tiny">Myorep load: <b>${fmt(prescribedLoad_myo)}</b> @ RPE ${scheduledRPE}</div>
       </div>
       <div class="row">
@@ -114,9 +121,20 @@ const exerciseCard = document.createElement('div');
       const reps = Number(exerciseCard.querySelector('.reps-input').value);
       const rpe = Number(exerciseCard.querySelector('.rpe-input').value);
 
-      if (!weight || !reps || !rpe) return;
+      const feedback = exerciseCard.querySelector('.feedback');
+      if (!Number.isFinite(weight) || weight <= 0 || !Number.isInteger(reps) || reps <= 0 ||
+          !Number.isFinite(rpe) || rpe < 1 || rpe > 10) {
+        feedback.hidden = false;
+        feedback.textContent = 'Enter a positive weight, whole reps, and RPE from 1 to 10.';
+        return;
+      }
 
       const e1rm = calculateE1RM(weight, reps, rpe);
+      if (!Number.isFinite(e1rm)) {
+        feedback.hidden = false;
+        feedback.textContent = 'These values are too large. Check the weight and reps.';
+        return;
+      }
 
       // Log the set
       state.log.unshift({
@@ -138,7 +156,6 @@ const exerciseCard = document.createElement('div');
       const nextWeight = roundToPlates(weight * adjustmentFactor, state.unit, state.settings.minJump);
 
       // Show feedback
-      const feedback = exerciseCard.querySelector('.feedback');
       feedback.hidden = false;
       feedback.innerHTML = `Logged! e1RM: <b>${e1rm.toFixed(1)}</b>. Next set suggestion: <b>${fmt(nextWeight)}</b> ${state.unit}`;
 
@@ -322,7 +339,9 @@ function renderHistory() {
   tbody.innerHTML = '';
 
   // Show last 100 sets
-  state.log.slice(0, 100).forEach((set, idx) => {
+  state.log.map((set, idx) => ({ set, idx }))
+    .sort((a, b) => Date.parse(b.set.date) - Date.parse(a.set.date) || a.idx - b.idx)
+    .slice(0, 100).forEach(({ set, idx }) => {
     const exercise = state.exercises.find(ex => ex.id === set.exId);
     const row = document.createElement('tr');
     const date = new Date(set.date);

@@ -416,8 +416,8 @@ function renderAnalytics() {
             {
               label: `${cat} Avg (weighted)`,
               data: avgPctValues.map(v => v !== null ? parseFloat(v.toFixed(2)) : null),
-              borderColor: '#ffffff',
-              backgroundColor: 'rgba(255,255,255,0.06)',
+              borderColor: chartText,
+              backgroundColor: chartGrid,
               borderWidth: 3,
               pointRadius: 3,
               tension: 0.3,

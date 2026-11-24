@@ -51,6 +51,51 @@ python3 hevy-server.py
 
 The browser companion forgets a session key when it exits or when you choose **Forget key**. Live Hevy API validation requires access to `api.hevyapp.com`.
 
+## Android backups and Hevy setup
+
+On Today, **Refresh all days from Hevy** reads current routine weights/reps and
+completed workout history, including PRs and edits. It does not write to Hevy.
+A day that cannot be refreshed keeps its previous targets while other days update.
+The separate review-and-push controls in Settings still require an explicit action.
+
+On Android, **Export** opens the system Save dialog. Choose Downloads and save
+the JSON file. Backups are staged in app cache so a large training history does
+not exceed Android's saved-activity message limit. Cancelling removes the
+temporary file. The staged backup also survives an app process restart while
+the picker is open.
+
+Connecting to Hevy automatically fills unique exercise and training-day matches
+and reviews all mapped routines. Saved choices are preserved. Similar variants,
+repeated occurrences, missing exercises and remote-edit conflicts appear in red.
+Missing exercises must be added manually in Hevy, then refreshed in LiftTracker.
+Review the proposed weights/reps/RPE and press **Sync all days** to update the
+whole mapped batch. Repeating an unchanged sync sends no duplicate updates.
+Warmups, special sets and user notes are retained. External edits stop the batch
+until you review the latest Hevy versions; matching and review alone never write
+to Hevy.
+
+SQLite and chart dependencies are bundled under `assets/vendor` so local,
+file-based and Android use work offline. Regenerate them from the pinned npm
+packages with `npm run build` (or `node scripts/build.cjs --vendor-only`).
+
+Validation commands:
+
+```sh
+npm ci
+npm test
+npm run test:unit
+python -m unittest tests.test_hevy_server
+npm run build
+npx cap sync android
+```
+
+With Java 17 and an Android SDK configured, build a separate testing copy with
+`android/gradlew -p android :app:assembleDebug -PsideBySide`. It installs as
+**LiftTracker Fixed** (`com.lifttracker.app.fixed`), preserving the existing app.
+Omit `-PsideBySide` when building an update signed with the original app's key.
+
+Run `npm run preview` to serve the app at `http://127.0.0.1:8765`.
+
 ## Project Structure
 
 ```

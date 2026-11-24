@@ -64,6 +64,85 @@ test("closest exercise matching handles word order and gym abbreviations without
   assert.equal(usedPriority.template.id, "used");
 });
 
+test('automatic setup fills unique exercises, days and occurrences without changing its input', () => {
+  const h = context();
+  vm.runInContext(`hevyRuntimeTemplates = [{id:'bench',title:'Bench Press'}];
+    hevyRuntimeRoutines = {
+      a:{id:'a',title:'Upper 1',exercises:[{exercise_template_id:'bench'}]},
+      b:{id:'b',title:'Upper 2',exercises:[{exercise_template_id:'bench'}]}
+    }; profileUnderTest = { exerciseMap:{}, dayRoutines:{}, dayOccurrences:{} };`, h.ctx);
+  const draft = JSON.parse(JSON.stringify(vm.runInContext('hevyBuildAutoMappings(profileUnderTest)', h.ctx)));
+  assert.deepEqual(draft.exerciseMap, { 11: 'bench' });
+  assert.deepEqual(draft.dayRoutines, { 1: 'a', 2: 'b' });
+  assert.deepEqual(draft.dayOccurrences, { 1: { 0: 0 }, 2: { 0: 0 } });
+  assert.deepEqual(JSON.parse(JSON.stringify(h.ctx.profileUnderTest)), { exerciseMap: {}, dayRoutines: {}, dayOccurrences: {} });
+});
+
+test('automatic matching leaves similar exercise variants and competing days for review', () => {
+  const h = context();
+  vm.runInContext(`hevyRuntimeTemplates = [{id:'barbell',title:'Barbell Bench Press'},{id:'dumbbell',title:'Dumbbell Bench Press'}];
+    hevyRuntimeRoutines = {a:{id:'a',title:'Workout',exercises:[{exercise_template_id:'barbell'},{exercise_template_id:'dumbbell'}]}};`, h.ctx);
+  const ambiguous = vm.runInContext('hevyBuildAutoMappings({exerciseMap:{},dayRoutines:{},dayOccurrences:{}})', h.ctx);
+  assert.equal(ambiguous.exerciseMap['11'], undefined);
+  const competing = vm.runInContext("hevyBuildAutoMappings({exerciseMap:{11:'barbell'},dayRoutines:{},dayOccurrences:{}})", h.ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(competing.dayRoutines)), {});
+});
+
+test('automatic matching preserves saved choices and leaves repeated occurrences unresolved', () => {
+  const h = context();
+  vm.runInContext(`hevyRuntimeTemplates = [{id:'confirmed',title:'Smith Machine Bench Press'}];
+    hevyRuntimeRoutines = {a:{id:'a',title:'Upper 1',exercises:[{exercise_template_id:'confirmed'},{exercise_template_id:'confirmed'}]}};`, h.ctx);
+  const unresolved = vm.runInContext("hevyBuildAutoMappings({exerciseMap:{11:'confirmed'},dayRoutines:{1:'a'},dayOccurrences:{}})", h.ctx);
+  assert.equal(unresolved.exerciseMap['11'], 'confirmed');
+  assert.equal(unresolved.dayOccurrences['1']['0'], undefined);
+  const resolved = vm.runInContext("hevyBuildAutoMappings({exerciseMap:{11:'confirmed'},dayRoutines:{1:'a'},dayOccurrences:{1:{0:1}}})", h.ctx);
+  assert.equal(resolved.dayOccurrences['1']['0'], 1);
+});
+
+test('automatic day matching never substitutes a different numbered day or upper/lower routine', () => {
+  const h = context();
+  vm.runInContext(`hevyRuntimeTemplates = [{id:'bench',title:'Bench Press'}];
+    hevyRuntimeRoutines = {b:{id:'b',title:'Upper 2',exercises:[{exercise_template_id:'bench'}]},
+      lower:{id:'lower',title:'Lower 1',exercises:[{exercise_template_id:'bench'}]}};`, h.ctx);
+  const result = vm.runInContext("hevyBuildAutoMappings({exerciseMap:{11:'bench'},dayRoutines:{},dayOccurrences:{}})", h.ctx);
+  assert.equal(result.dayRoutines['1'], undefined);
+  assert.equal(result.dayRoutines['2'], 'b');
+});
+
+test('routine preview marks differences per exercise and includes the target RPE', async () => {
+  const h = context();
+  h.ctx.state.days = [{ id: 1, name: 'Upper 1' }];
+  h.ctx.state.exercises.push({ id: 12, name: 'Row', cat: 'BACK', tm: 100 });
+  h.ctx.state.templates = { 1: [{ exId: 11, sets: 1 }, { exId: 12, sets: 1 }] };
+  h.getElement('#week').value = '1';
+  h.values.set('lifttracker_hevy_setup_v2', JSON.stringify({ activeAccount:'acct', profiles:{acct:{
+    accountId:'acct', exerciseMap:{11:'bench',12:'row'},dayRoutines:{1:'a'},dayOccurrences:{1:{0:0,1:1}},routineSnapshots:{}
+  }}}));
+  vm.runInContext(`hevyRuntimeRoutines = {a:{id:'a',title:'Upper 1',exercises:[
+    {exercise_template_id:'bench',sets:[{type:'normal',weight_kg:30,reps:8}]},
+    {exercise_template_id:'row',notes:'LiftTracker target RPE: 8 (week 1)',sets:[{type:'normal',weight_kg:80,reps:5}]}
+  ]}};hevyRenderPreview=()=>{};`, h.ctx);
+  const preview = await vm.runInContext('hevyReviewAllRoutines(false)', h.ctx);
+  assert.deepEqual(Array.from(preview.rows[0].targets, target => target.changed), [true, false]);
+  assert.deepEqual(Array.from(preview.rows[0].targets, target => target.targetRpe), [8, 8]);
+});
+
+test('repeated confirmation cannot start two all-days writes', async () => {
+  const h = context();
+  h.values.set('lifttracker_hevy_setup_v2', JSON.stringify({ activeAccount:'acct', profiles:{acct:{
+    accountId:'acct', exerciseMap:{},dayRoutines:{},dayOccurrences:{}
+  }}}));
+  let applyCount = 0, finish;
+  h.ctx.hevyApplyPreview = () => { applyCount++; return new Promise(resolve => { finish = resolve; }); };
+  const first = vm.runInContext('hevyConfirmInitialSync()', h.ctx);
+  await vm.runInContext('hevyConfirmInitialSync()', h.ctx);
+  assert.equal(applyCount, 1);
+  assert.equal(h.getElement('#hevyEnableSync').disabled, true);
+  finish({ count:2 });
+  await first;
+  assert.equal(h.getElement('#hevyEnableSync').disabled, false);
+});
+
 test("suggested exercise is preselected but remains unconfirmed until saved by the user", () => {
   const h = context();
   const container = h.getElement("#hevyExerciseMappings");
@@ -300,51 +379,93 @@ test("declining the Close Week confirmation leaves TMs unchanged", () => {
   assert.equal(h.ctx.state.exercises[0].tm, 85);
 });
 
-test("batch preview preflights every routine before writing, then repeat sync is a no-op", async () => {
-  const remote = {
-    a: { id: "a", title: "Upper A", exercises: [{ exercise_template_id: "bench", rest_seconds: 90, sets: Array.from({length:4}, (_,i) => ({type:"normal",weight_kg:30,reps:8})) }] },
-    b: { id: "b", title: "Upper B", exercises: [{ exercise_template_id: "bench", rest_seconds: 60, sets: Array.from({length:3}, (_,i) => ({type:"normal",weight_kg:25,reps:10})) }] },
-  };
-  let puts = 0;
+test("Today refresh reads every Hevy routine and replaces edited workout history without writes", async () => {
+  const requests = [];
+  let workoutWeight = 30;
   const h = context({
-    fetch: async (url, options = {}) => {
-      const id = url.includes("/routines/a") ? "a" : "b";
-      if (options.method === "PUT") {
-        puts++;
-        remote[id] = JSON.parse(options.body).routine;
-        return { ok: true, status: 200, json: async () => ({ routine: remote[id] }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ routine: structuredClone(remote[id]) }) };
+    state: {
+      days: [{ id: 1, name: "Upper 1" }, { id: 2, name: "Upper 2" }],
+      templates: { 1: [{ exId: 11, sets: 2 }], 2: [{ exId: 11, sets: 1 }] },
+      exercises: [{ id: 11, name: "Bench Press", cat: "CHEST", tm: 100 }],
+      unit: "lb", settings: { minJump: 2.5 }, log: [],
     },
+    persist() {}, calculateE1RM: (weight, reps) => weight * (1 + reps / 30),
+    fetch: async (url, options = {}) => {
+      requests.push({ url, method: options.method || "GET" });
+      if (url.includes("/workouts?")) return { ok: true, status: 200, json: async () => ({ workouts: [{
+        id: "workout-1", title: "Recent", start_time: new Date().toISOString(), routine_id: "a",
+        exercises: [{ exercise_template_id: "bench", sets: [{ type: "normal", weight_kg: workoutWeight, reps: 5 }] }],
+      }] }) };
+      if (url.includes("/routines/a")) return { ok: true, status: 200, json: async () => ({ routine: {
+        id: "a", title: "Upper 1", exercises: [{ exercise_template_id: "bench", sets: [
+          { type: "normal", weight_kg: 0, reps: 12 }, { type: "normal", weight_kg: 10, reps: 6 },
+        ] }],
+      } }) };
+      if (url.includes("/routines/b")) return { ok: true, status: 200, json: async () => ({ routine: {
+        id: "b", title: "Upper 2", exercises: [{ exercise_template_id: "bench", sets: [
+          { type: "normal", weight_kg: 20, reps: 5 },
+        ] }],
+      } }) };
+      throw new Error("Unexpected request " + url);
+    },
+    hevyRenderCurrentState() {}, renderToday() {}, renderHistory() {},
   });
   const profile = {
-    accountId: "acct", exerciseMap: { 11: "bench" },
-    dayRoutines: { 1: "a", 2: "b" }, dayOccurrences: { 1: { 0: 0 }, 2: { 0: 0 } },
-    routineSnapshots: { a: structuredClone(remote.a), b: structuredClone(remote.b) }, enabled: true, autoSync: true,
+    accountId: "acct", exerciseMap: { 11: "bench" }, dayRoutines: { 1: "a", 2: "b" },
+    dayOccurrences: { 1: { 0: 0 }, 2: { 0: 0 } }, enabled: true, routineTargets: {},
   };
   h.values.set("lifttracker_hevy_setup_v2", JSON.stringify({ activeAccount: "acct", profiles: { acct: profile } }));
-  vm.runInContext('hevyRuntimeAccount = "acct"; hevyRuntimeRoutines = {a:{id:"a",title:"Upper A",exercises:[{exercise_template_id:"bench"}]},b:{id:"b",title:"Upper B",exercises:[{exercise_template_id:"bench"}]}}', h.ctx);
-  h.getElement("#week").value = "1";
-  h.ctx.window.renderToday = () => "rendered";
-  h.ctx.window.persist = () => "saved";
-  vm.runInContext("initHevy()", h.ctx);
-  assert.equal(h.ctx.window.renderToday(), "rendered");
-  assert.equal(h.ctx.window.persist(), "saved");
+  vm.runInContext('hevyRuntimeAccount = "acct"', h.ctx);
+  h.getElement("#hevyLookbackWeeks").value = "6";
+  await vm.runInContext("hevySyncAll()", h.ctx);
+  let saved = JSON.parse(h.values.get("lifttracker_hevy_setup_v2")).profiles.acct;
+  assert.deepEqual(saved.routineTargets["1"]["0"], [
+    { weight: 0, reps: 12 }, { weight: 22.046226218, reps: 6 },
+  ]);
+  assert.deepEqual(saved.routineTargets["2"]["0"], [{ weight: 44.092452436, reps: 5 }]);
+  assert.equal(h.ctx.state.exercises[0].tm, 100, "per-day Hevy targets do not overwrite the shared local TM");
+  assert.equal(h.ctx.state.log.length, 1);
+  workoutWeight = 32;
+  await vm.runInContext("hevySyncAll()", h.ctx);
+  assert.equal(h.ctx.state.log.length, 1, "reimport replaces the same workout set rather than duplicating it");
+  assert.equal(h.ctx.state.log[0].weight, 32 * 2.2046226218, "edited workout PR data refreshes the existing imported log");
+  assert.ok(requests.every(request => request.method === "GET"), "inbound refresh makes no API writes");
+});
 
-  assert.equal(puts, 0, "app renders and persistence never trigger sync");
-  remote.b.notes = "External edit after review";
-  await h.getElement("#hevyTodaySync").onclick();
-  assert.equal(puts, 0, "all routines are preflighted before the first write");
-  assert.match(h.getElement("#hevyStatus").textContent, /conflict/);
-
-  delete remote.b.notes;
-  await h.getElement("#hevyTodaySync").onclick();
-  assert.equal(puts, 2);
-  await h.getElement("#hevyTodaySync").onclick();
-  assert.equal(puts, 2);
-  assert.match(h.getElement("#hevyStatus").textContent, /0 changed/);
-  assert.equal(JSON.parse(h.values.get("lifttracker_hevy_setup_v2")).profiles.acct.autoSync, false,
-    "legacy automatic-sync preferences are cleared on the manual path");
+test("partial refresh keeps failed day targets while updating successful days", async () => {
+  const h = context({
+    state: {
+      days: [{ id: 1, name: "Upper 1" }, { id: 2, name: "Upper 2" }],
+      templates: { 1: [{ exId: 11, sets: 2 }], 2: [{ exId: 11, sets: 1 }] },
+      exercises: [{ id: 11, name: "Bench Press", cat: "CHEST", tm: 100 }],
+      unit: "kg", settings: { minJump: 2.5 }, log: [],
+    },
+    fetch: async url => {
+      if (url.includes("/routines/a")) return { ok: true, status: 200, json: async () => ({ routine: {
+        id: "a", exercises: [{ exercise_template_id: "bench", sets: [{ weight_kg: 40, reps: 5 }] }],
+      } }) };
+      if (url.includes("/routines/b")) return { ok: false, status: 503, json: async () => ({ error: "offline" }) };
+      if (url.includes("/workouts?")) return { ok: false, status: 503, json: async () => ({ error: "offline" }) };
+      throw new Error("Unexpected request " + url);
+    },
+    persist() {}, hevyRenderCurrentState() {}, renderToday() {}, renderHistory() {},
+  });
+  const prior = [{ weight: 30, reps: 8 }];
+  const profile = {
+    accountId: "acct", exerciseMap: { 11: "bench" }, dayRoutines: { 1: "a", 2: "b" },
+    dayOccurrences: { 1: { 0: 0 }, 2: { 0: 0 } }, enabled: true,
+    routineTargets: { 1: { 0: [{ weight: 35, reps: 5 }] }, 2: { 0: prior } },
+  };
+  h.values.set("lifttracker_hevy_setup_v2", JSON.stringify({ activeAccount: "acct", profiles: { acct: profile } }));
+  vm.runInContext('hevyRuntimeAccount = "acct"', h.ctx);
+  h.getElement("#hevyLookbackWeeks").value = "6";
+  await vm.runInContext("hevySyncAll()", h.ctx);
+  const saved = JSON.parse(h.values.get("lifttracker_hevy_setup_v2")).profiles.acct;
+  assert.deepEqual(saved.routineTargets["1"]["0"], [{ weight: 40, reps: 5 }]);
+  assert.deepEqual(saved.routineTargets["2"]["0"], prior);
+  assert.equal(saved.syncStatus, "partial");
+  assert.match(saved.syncError, /Upper 2/);
+  assert.match(saved.syncError, /workout history/);
 });
 
 test("Today sync button routes incomplete setup to mapping and never writes early", async () => {
@@ -359,7 +480,7 @@ test("Today sync button routes incomplete setup to mapping and never writes earl
   await h.getElement("#hevyTodaySync").onclick();
   assert.equal(requests, 0);
   assert.equal(h.getElement("#hevyWizard").hidden, false);
-  assert.match(h.getElement("#hevyStatus").textContent, /Finish or review/);
+  assert.match(h.getElement("#hevyStatus").textContent, /Confirm the Hevy account setup/);
 });
 
 test("failed initial sync confirmation persists its failure state and timestamp", async () => {

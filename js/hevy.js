@@ -361,16 +361,20 @@ async function hevyConnect(keyOverride = null) {
     profile.templateNames = hevyRuntimeTemplateNames;
     profile.accountName = data.user?.name || data.user?.username || data.user?.email || "Hevy account";
     hevySave(profile);
+    const matchingErrors = hevyAutoMatchSetup(false);
     $("#hevyWizard").hidden = false;
     renderHevyExerciseMappings();
     renderHevyDayMappings();
     renderHevyControls();
     const displayName = data.user?.name || data.user?.username || data.user?.email || "Hevy account";
-    $("#hevyStatus").textContent = "Connected to " + displayName + ". Map exercises and active days before syncing.";
+    hevySetStatus("Connected to " + displayName + (matchingErrors.length
+      ? '. Matching finished; review the red items.' : '. All exercise and day mappings are ready.'), matchingErrors.length > 0);
+    if (!matchingErrors.length) await hevyReviewAllRoutines(false);
     hevyRenderCurrentState();
     return true;
   } catch (error) {
     $("#hevyStatus").textContent = error.message;
+    $("#hevyStatus").className = 'tiny hevy-warning';
     $("#hevyWizard").hidden = true;
     hevyRenderCurrentState();
     return false;
@@ -392,6 +396,120 @@ function hevyUsedTemplateIds() {
   }));
   return used;
 }
+
+// Only unique, strong suggestions become saved mappings. Similar names and
+// repeated routine occurrences stay visible for review rather than being guessed.
+function hevyAutomaticExerciseMatch(name, templates, used) {
+  const exact = templates.filter(template => hevyNormalizeName(template.title) === hevyNormalizeName(name));
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
+  const ranked = templates.map(template => ({ template, score: hevyExerciseNameSimilarity(name, template.title) }))
+    .sort((a, b) => b.score - a.score);
+  const routineMatches = ranked.filter(match => used.has(String(match.template.id)));
+  const candidates = routineMatches.length && routineMatches[0].score >= 0.65 ? routineMatches : ranked;
+  const threshold = candidates === routineMatches ? 0.65 : 0.85;
+  if (!candidates.length || candidates[0].score < threshold ||
+      (candidates[1] && candidates[0].score - candidates[1].score < 0.12)) return null;
+  return candidates[0].template;
+}
+
+function hevyDayNameScore(dayName, routineName) {
+  const tokens = value => String(value).toLowerCase().replace(/([a-z])(\d)/g, '$1 $2')
+    .replace(/(\d)([a-z])/g, '$1 $2').split(/[^a-z0-9]+/).filter(Boolean);
+  const day = tokens(dayName), routine = tokens(routineName);
+  if (day.join('') === routine.join('')) return 1;
+  if ((day.includes('upper') && routine.includes('lower')) ||
+      (day.includes('lower') && routine.includes('upper'))) return -1;
+  const numbers = day.filter(token => /^\d+$/.test(token));
+  const otherNumbers = routine.filter(token => /^\d+$/.test(token));
+  if (numbers.length && otherNumbers.length && !numbers.every(token => otherNumbers.includes(token))) return -1;
+  return 2 * day.filter(token => routine.includes(token)).length / Math.max(1, day.length + routine.length);
+}
+
+function hevyBuildAutoMappings(profile) {
+  const draft = { ...profile, exerciseMap: { ...(profile.exerciseMap || {}) },
+    dayRoutines: { ...(profile.dayRoutines || {}) },
+    dayOccurrences: Object.fromEntries(Object.entries(profile.dayOccurrences || {}).map(([id, values]) => [id, { ...values }])) };
+  const used = hevyUsedTemplateIds();
+  for (const exercise of hevyActiveExercises()) {
+    const id = String(exercise.id), saved = draft.exerciseMap[id];
+    if (saved && hevyRuntimeTemplates.some(template => String(template.id) === String(saved))) continue;
+    const suggestion = hevyAutomaticExerciseMatch(exercise.name, hevyRuntimeTemplates, used);
+    if (suggestion) draft.exerciseMap[id] = String(suggestion.id);
+  }
+  const assigned = new Set(Object.values(draft.dayRoutines).map(String));
+  const proposals = [];
+  for (const day of hevyActiveDays()) {
+    if (hevyRuntimeRoutines[String(draft.dayRoutines[String(day.id)])]) continue;
+    const required = (state.templates[String(day.id)] || []).map(item => draft.exerciseMap[String(item.exId)]);
+    if (required.some(id => !id)) continue;
+    const candidates = Object.entries(hevyRuntimeRoutines).filter(([id]) => !assigned.has(id)).map(([id, routine]) => {
+      const available = (routine.exercises || []).map(ex => String(ex.exercise_template_id));
+      const remaining = [...available];
+      let matched = 0;
+      for (const template of required) {
+        const index = remaining.indexOf(String(template));
+        if (index !== -1) { matched++; remaining.splice(index, 1); }
+      }
+      const coverage = matched / Math.max(1, required.length);
+      const name = hevyDayNameScore(day.name, routine.title);
+      const exact = hevyNormalizeName(day.name) === hevyNormalizeName(routine.title);
+      return { id, score: name < 0 ? 0 : exact ? 2 : coverage === 1 ? 1 + name / 2 : 0 };
+    }).filter(candidate => candidate.score >= 1).sort((a, b) => b.score - a.score);
+    if (candidates.length && (!candidates[1] || candidates[0].score - candidates[1].score >= 0.15)) {
+      proposals.push({ dayId: String(day.id), routineId: candidates[0].id });
+    }
+  }
+  for (const proposal of proposals) {
+    if (proposals.filter(other => other.routineId === proposal.routineId).length === 1) {
+      draft.dayRoutines[proposal.dayId] = proposal.routineId;
+    }
+  }
+  for (const day of hevyActiveDays()) {
+    const dayId = String(day.id), routine = hevyRuntimeRoutines[String(draft.dayRoutines[dayId])];
+    if (!routine) continue;
+    const previous = draft.dayOccurrences[dayId] || {}, occurrences = {}, taken = new Set();
+    (state.templates[dayId] || []).forEach((item, itemIndex) => {
+      const template = draft.exerciseMap[String(item.exId)];
+      const candidates = (routine.exercises || []).map((entry, index) => ({ entry, index }))
+        .filter(({ entry }) => template && String(entry.exercise_template_id) === String(template));
+      const saved = previous[String(itemIndex)];
+      const index = saved != null && candidates.some(candidate => candidate.index === Number(saved))
+        ? Number(saved) : candidates.length === 1 ? candidates[0].index : null;
+      if (index != null && !taken.has(index)) { occurrences[String(itemIndex)] = index; taken.add(index); }
+    });
+    draft.dayOccurrences[dayId] = occurrences;
+  }
+  return draft;
+}
+
+function hevyAutoMatchSetup(render = true) {
+  const profile = hevyMeta();
+  if (!profile || !hevyRuntimeAccount || String(profile.accountId) !== String(hevyRuntimeAccount)) {
+    throw new Error('Connect to Hevy before matching exercises and days.');
+  }
+  const draft = hevyBuildAutoMappings(profile);
+  const mappingFields = value => JSON.stringify([value.exerciseMap, value.dayRoutines, value.dayOccurrences]);
+  if (mappingFields(draft) !== mappingFields(profile)) {
+    draft.enabled = false;
+    hevyPreview = null;
+    hevySave(draft);
+  }
+  if (render) { renderHevyExerciseMappings(); renderHevyDayMappings(); renderHevyControls(); }
+  return hevyValidateSetup(draft);
+}
+
+async function hevyAutoMatchAndReview() {
+  const button = $('#hevyAutoMatch');
+  button.disabled = true;
+  try {
+    const errors = hevyAutoMatchSetup();
+    if (errors.length) hevySetStatus('Automatic matching finished. Review the red items: ' + errors[0], true);
+    else await hevyReviewAllRoutines();
+  } catch (error) { hevySetStatus(error.message, true); }
+  finally { button.disabled = false; }
+}
+
 function renderHevyExerciseMappings() {
   const container = $("#hevyExerciseMappings");
   container.replaceChildren();
@@ -409,7 +527,8 @@ function renderHevyExerciseMappings() {
     const suggestion = savedMatch ? null : hevyClosestExerciseMatch(exercise.name, hevyRuntimeTemplates, used);
     const displayedMatch = savedMatch || suggestion?.template;
     const hint = document.createElement("div");
-    hint.className = "tiny";
+    hint.className = savedMatch ? "tiny" : "tiny hevy-warning";
+    if (!savedMatch) row.className += " hevy-issue";
     hint.textContent = savedMatch
       ? "Saved match: " + savedMatch.title + ". Change it below if this is not the same movement."
       : suggestion
@@ -426,6 +545,11 @@ function renderHevyExerciseMappings() {
       select.appendChild(option);
     });
     select.value = String(displayedMatch?.id || "");
+    select.onchange = () => {
+      hint.textContent = select.value ? 'Selection changed. Save matches to update the day review.' : 'Choose the same movement from Hevy.';
+      hint.className = 'tiny hevy-warning';
+      row.className = 'card hevy-map-row hevy-issue';
+    };
     row.append(title, hint, select);
     container.appendChild(row);
   });
@@ -448,6 +572,7 @@ function renderHevyDayMappings() {
     select.appendChild(new Option("Choose a Hevy routine", ""));
     routines.forEach(routine => select.appendChild(new Option(routine.label, String(routine.id))));
     select.value = String(profile.dayRoutines?.[String(day.id)] || "");
+    if (!select.value || !hevyRuntimeRoutines[select.value]) card.className += ' hevy-issue';
     select.onchange = () => renderHevyOccurrenceRows(card, day, select.value);
     card.append(heading, select);
     container.appendChild(card);
@@ -456,11 +581,12 @@ function renderHevyDayMappings() {
   $("#hevySaveDayMap").disabled = activeDays.length === 0;
 }
 function renderHevyOccurrenceRows(card, day, routineId) {
+  card.className = 'card hevy-day-map';
   const old = card.querySelector(".hevy-occurrences");
   if (old) old.remove();
-  if (!routineId) return;
+  if (!routineId) { card.className += ' hevy-issue'; return; }
   const routine = hevyRuntimeRoutines[String(routineId)];
-  if (!routine) return;
+  if (!routine) { card.className += ' hevy-issue'; return; }
   const profile = hevyMeta();
   const rows = document.createElement("div");
   rows.className = "hevy-occurrences";
@@ -498,16 +624,21 @@ function renderHevyOccurrenceRows(card, day, routineId) {
       else usedIndices.add(select.value);
     }
     if (!hevyId) {
+      line.className += ' hevy-issue';
       const message = document.createElement("span");
-      message.className = "tiny";
+      message.className = "tiny hevy-warning";
       message.textContent = "Map this LiftTracker exercise first.";
       line.appendChild(message);
     } else if (candidates.length === 0) {
+      line.className += ' hevy-issue';
+      card.className = 'card hevy-day-map hevy-issue';
       const message = document.createElement("span");
       message.className = "tiny hevy-warning";
       message.textContent = "Not in this routine. Add the exercise in Hevy, then reconnect to refresh.";
       line.appendChild(message);
     } else if (candidates.length === 1 && repeatedInLiftTracker) {
+      line.className += ' hevy-issue';
+      card.className = 'card hevy-day-map hevy-issue';
       const message = document.createElement("span");
       message.className = "tiny hevy-warning";
       message.textContent = "This exercise appears more than once in LiftTracker but only once in this Hevy routine. Add another Hevy occurrence or change the exercise mapping.";
@@ -518,9 +649,13 @@ function renderHevyOccurrenceRows(card, day, routineId) {
       message.textContent = "Unique match: " + hevyTemplateTitle(hevyId);
       line.appendChild(message);
     } else {
+      if (!select.value) {
+        line.className += ' hevy-issue';
+        card.className = 'card hevy-day-map hevy-issue';
+      }
       line.appendChild(select);
       const message = document.createElement("span");
-      message.className = "tiny";
+      message.className = select.value ? "tiny" : "tiny hevy-warning";
       message.textContent = candidates.length + " occurrences. Choose the one for this LiftTracker entry.";
       line.appendChild(message);
     }
@@ -543,14 +678,13 @@ function hevySaveExerciseMappings() {
   const missing = hevyActiveExercises().filter(ex => !proposed[String(ex.id)]);
   if (missing.length) throw new Error("Choose a Hevy exercise for: " + missing.map(ex => ex.name).join(", ") + ".");
   profile.exerciseMap = proposed;
-  profile.dayOccurrences = {};
-  profile.dayRoutines = {};
   profile.enabled = false;
-  profile.routineSnapshots = {};
   hevySave(profile);
+  hevyAutoMatchSetup(false);
+  renderHevyExerciseMappings();
   renderHevyDayMappings();
   renderHevyControls();
-  hevySetStatus("Exercise matches saved. Map each active day to a routine.");
+  hevySetStatus("Exercise matches saved. Unique day and occurrence matches were filled automatically; review any red items.");
 }
 function hevySaveDayMappings() {
   const profile = hevyMeta();
@@ -596,11 +730,13 @@ function hevySaveDayMappings() {
   profile.enabled = false;
   profile.routineSnapshots = {};
   hevySave(profile);
+  renderHevyDayMappings();
   renderHevyControls();
   hevySetStatus("Day and occurrence matches saved. Review all routines before the first write.");
 }
-function hevySetStatus(message) {
+function hevySetStatus(message, error = false) {
   $("#hevyStatus").textContent = message;
+  $("#hevyStatus").className = error ? 'tiny hevy-warning' : 'tiny';
   hevyRenderCurrentState();
 }
 function hevySecureStore() {
@@ -654,6 +790,7 @@ function hevyRenderCurrentState() {
   }
   if (!profile) {
     $("#hevyCurrentState").textContent = "No saved Hevy mappings on this device.";
+    $("#hevyCurrentState").className = 'tiny hevy-warning';
     return;
   }
   const activeExercises = hevyActiveExercises();
@@ -670,6 +807,8 @@ function hevyRenderCurrentState() {
   }
   if (profile.syncStatus === "failed" && profile.lastSyncAttempt) {
     pieces.push("Last sync failed at " + new Date(profile.lastSyncAttempt).toLocaleString() + (profile.syncError ? ": " + profile.syncError : "."));
+  } else if (profile.syncStatus === "partial" && profile.syncError) {
+    pieces.push("Last Hevy refresh was partial: " + profile.syncError);
   } else if (profile.syncStatus === "syncing" && profile.lastSyncAttempt) {
     pieces.push("Last sync is pending since " + new Date(profile.lastSyncAttempt).toLocaleString() + ".");
   } else if (profile.lastSync) pieces.push("Last successful sync: " + new Date(profile.lastSync).toLocaleString() + ".");
@@ -678,6 +817,8 @@ function hevyRenderCurrentState() {
     pieces.push("Last Hevy history import: " + new Date(profile.lastImportAt).toLocaleString() + ", " + (profile.lastImportedSetCount || 0) + " sets; " + (profile.lastImportProgressed ? "Close Week was confirmed." : "Close Week progression was not applied."));
   }
   $("#hevyCurrentState").textContent = pieces.join(" ");
+  $("#hevyCurrentState").className = !currentAccount || hevyValidateSetup(profile).length || profile.syncStatus === 'failed' || profile.syncStatus === 'partial'
+    ? 'tiny hevy-warning' : 'tiny';
 }
 function hevyValidateSetup(profile = hevyMeta()) {
   const errors = [];
@@ -808,22 +949,25 @@ function hevyMergeRoutine(dayPlan) {
 async function hevyFetchRoutineFresh(routineId) {
   return hevyUnwrapRoutine(await hevyRequest("/api/hevy/routines/" + encodeURIComponent(routineId)));
 }
-function hevyRenderPreview(rows, conflicts) {
+function hevyRenderPreview(rows, conflicts, complete = false) {
   const container = $("#hevyPreviewResults");
   container.replaceChildren();
   const heading = document.createElement("div");
-  heading.textContent = conflicts.length ? "Review stopped: remote edits need your attention." : "Review this full update before allowing the first write:";
+  heading.textContent = complete ? 'All mapped days are up to date.' : conflicts.length
+    ? "Review stopped: remote edits need your attention." : "Review all days. Red exercises differ from Hevy and will be updated:";
+  heading.className = conflicts.length ? 'hevy-warning' : '';
   container.appendChild(heading);
   rows.forEach(row => {
     const card = document.createElement("div");
-    card.className = "card";
+    card.className = row.changed && !complete ? 'card hevy-issue' : 'card';
     const title = document.createElement("strong");
     title.textContent = row.plan.routine.title + " — " + row.plan.dayName;
     const list = document.createElement("ul");
     row.targets.forEach(target => {
       const li = document.createElement("li");
+      li.className = target.changed && !complete ? 'hevy-warning' : 'good';
       const setsText = target.desired.map(set => set.weight_kg.toFixed(1) + " kg × " + set.reps).join("; ");
-      li.textContent = target.name + ": target RPE " + target.targetRpe + "; " + setsText + (target.changed ? " (will update)" : " (already matches)");
+      li.textContent = target.name + ": target RPE " + target.targetRpe + "; " + setsText + (target.changed && !complete ? " — differs from Hevy; will update" : " — up to date");
       list.appendChild(li);
     });
     if (!row.targets.length) {
@@ -840,19 +984,35 @@ function hevyRenderPreview(rows, conflicts) {
     p.textContent = message;
     container.appendChild(p);
   });
-  $("#hevyEnableSync").hidden = conflicts.length > 0;
+  $("#hevyEnableSync").hidden = complete || conflicts.length > 0;
+  $('#hevyReviewRemoteChanges').hidden = complete || conflicts.length === 0;
+  $("#hevyEnableSync").textContent = 'Sync all ' + rows.length + ' days for week ' + (Number($('#week').value) || 1);
 }
-async function hevyReviewAllRoutines() {
+async function hevyReviewAllRoutines(refresh = true) {
+  hevyPreview = null;
+  $('#hevyEnableSync').hidden = true;
+  $('#hevyReviewRemoteChanges').hidden = true;
   const profile = hevyMeta();
   const errors = hevyValidateSetup(profile);
   if (errors.length) throw new Error(errors.join(" "));
   const week = Number($("#week").value) || 1;
-  const plans = hevyActiveDays().map(day => hevyPlanForDay(day, week, profile));
+  let plans = hevyActiveDays().map(day => hevyPlanForDay(day, week, profile));
+  if (refresh) {
+    for (const plan of plans) hevyRuntimeRoutines[plan.routineId] = await hevyFetchRoutineFresh(plan.routineId);
+    const refreshedErrors = hevyValidateSetup(profile);
+    if (refreshedErrors.length) {
+      renderHevyExerciseMappings(); renderHevyDayMappings(); renderHevyControls();
+      throw new Error('Hevy routine contents changed. Review the red mapping items. ' + refreshedErrors[0]);
+    }
+    // Plan against the freshly loaded notes and exercise order, not a stale
+    // cached routine, so a new review cannot overwrite newer coaching notes.
+    plans = hevyActiveDays().map(day => hevyPlanForDay(day, week, profile));
+  }
   const rows = [];
   const conflicts = [];
   const snapshots = profile.routineSnapshots || {};
   for (const plan of plans) {
-    const current = await hevyFetchRoutineFresh(plan.routineId);
+    const current = plan.routine;
     const prior = snapshots[plan.routineId];
     if (prior && hevyStableString(current) !== hevyStableString(prior)) {
       conflicts.push(plan.routine.title + " was changed in Hevy since its last accepted snapshot.");
@@ -861,18 +1021,32 @@ async function hevyReviewAllRoutines() {
     const merged = hevyMergeRoutine(plan);
     const projectedCurrent = hevyRoutineWriteProjection(current);
     const projectedMerged = hevyRoutineWriteProjection(merged);
-    const targets = Object.values(plan.assignments).map(target => ({
+    const targets = Object.entries(plan.assignments).map(([index, target]) => ({
       name: target.name,
+      targetRpe: target.targetRpe,
       desired: target.desired,
-      changed: hevyStableString(projectedMerged) !== hevyStableString(projectedCurrent),
+      changed: hevyStableString(projectedMerged.exercises[index]) !== hevyStableString(projectedCurrent.exercises[index]),
     }));
     rows.push({ plan, merged, current, targets, changed: hevyStableString(projectedMerged) !== hevyStableString(projectedCurrent) });
   }
   hevyPreview = { week, rows, conflicts };
   hevyRenderPreview(rows, conflicts);
   if (!conflicts.length) hevySetStatus("Preview ready. No routine has been changed yet.");
-  else hevySetStatus("Sync blocked by a Hevy routine conflict.");
+  else hevySetStatus("Sync blocked by a Hevy routine conflict. Review the red items.", true);
   return hevyPreview;
+}
+
+async function hevyReviewRemoteChanges() {
+  if (!hevyPreview?.conflicts.length) return;
+  const profile = hevyMeta();
+  const snapshots = { ...(profile.routineSnapshots || {}) };
+  for (const row of hevyPreview.rows) snapshots[row.plan.routineId] = row.current;
+  profile.routineSnapshots = snapshots;
+  profile.enabled = false;
+  hevySave(profile);
+  await hevyReviewAllRoutines(false);
+  renderHevyControls();
+  hevySetStatus('Latest Hevy versions loaded for review. Check the red differences, then sync all days. No routines have been changed.');
 }
 async function hevyApplyPreview(enable) {
   const profile = hevyMeta();
@@ -920,12 +1094,17 @@ async function hevyApplyPreview(enable) {
   profile.syncStatus = "success";
   profile.syncError = null;
   hevySave(profile);
+  hevyRenderPreview(fresh, [], true);
   hevyPreview = null;
   $("#hevyEnableSync").hidden = true;
+  renderHevyControls();
   hevySetStatus("Prepared " + fresh.length + " Hevy routines for week " + (Number($("#week").value) || 1) + ". " + changedCount + " changed.");
   return { count: fresh.length, changedCount };
 }
 async function hevyConfirmInitialSync() {
+  if (hevySyncBusy) return;
+  hevySyncBusy = true;
+  renderHevyControls();
   const profile = hevyMeta();
   if (profile) {
     profile.syncStatus = "syncing";
@@ -944,27 +1123,37 @@ async function hevyConfirmInitialSync() {
       hevySave(profile);
     }
     throw error;
+  } finally {
+    hevySyncBusy = false;
+    renderHevyControls();
   }
 }
 async function hevySyncAll(reason = "manual") {
   if (hevySyncBusy) return;
   hevySyncBusy = true;
+  renderHevyControls();
   $("#hevyTodaySync").disabled = true;
   $("#hevyTodaySync").textContent = "Syncing Hevy…";
   try {
     const profile = hevyMeta();
     if (!profile?.enabled) throw new Error("Complete the mappings and confirm the initial review in Hevy setup before syncing.");
-    const errors = hevyValidateSetup(profile);
-    if (errors.length) throw new Error(errors.join(" "));
+    if (!hevyRuntimeAccount || String(profile.accountId) !== String(hevyRuntimeAccount)) throw new Error("Connect to the mapped Hevy account before refreshing.");
     profile.syncStatus = "syncing";
     profile.syncError = null;
     profile.lastSyncAttempt = new Date().toISOString();
     hevySave(profile);
     hevyRenderCurrentState();
     hevySetStatus("Preparing all active-day routines (" + reason + ")…");
-    await hevyReviewAllRoutines();
-    if (hevyPreview?.conflicts.length) throw new Error("Sync stopped. Review the routine conflicts before continuing.");
-    await hevyApplyPreview(false);
+    const outcomes = await hevyRefreshAllFromHevy(profile);
+    const failures = outcomes.filter(result => result.error).map(result => result.error);
+    profile.lastSync = new Date().toISOString();
+    profile.syncStatus = failures.length ? "partial" : "success";
+    profile.syncError = failures.length ? failures.join(" ") : null;
+    hevySave(profile);
+    hevyRenderCurrentState();
+    renderToday();
+    renderHistory();
+    hevySetStatus(failures.length ? "Hevy refresh partially completed. " + failures.join(" ") : "Refreshed all mapped routine targets and workout history from Hevy.");
   } catch (error) {
     const profile = hevyMeta();
     if (profile?.enabled) {
@@ -973,19 +1162,101 @@ async function hevySyncAll(reason = "manual") {
       profile.lastSyncAttempt = profile.lastSyncAttempt || new Date().toISOString();
       hevySave(profile);
     }
-    hevySetStatus(error.message);
+    hevySetStatus(error.message, true);
   } finally {
     hevySyncBusy = false;
     renderHevyControls();
   }
 }
+// Import routine prescriptions and completed workout sets from Hevy. This
+// inbound path deliberately contains no routine PUT or other API write.
+async function hevyRefreshAllFromHevy(profile) {
+  const days = hevyActiveDays();
+  const outcomes = await Promise.all(days.map(async day => {
+    const dayId = String(day.id);
+    const routineId = String(profile.dayRoutines[dayId]);
+    try {
+      const routine = await hevyFetchRoutineFresh(routineId);
+      hevyRuntimeRoutines[routineId] = routine;
+      const targets = { ...(profile.routineTargets?.[dayId] || {}) };
+      const issues = [];
+      (state.templates[dayId] || []).forEach((item, itemIndex) => {
+        const exercise = state.exercises.find(ex => ex.id === item.exId);
+        const occurrence = Number(profile.dayOccurrences?.[dayId]?.[String(itemIndex)]);
+        const remote = routine.exercises?.[occurrence];
+        const expectedTemplate = profile.exerciseMap?.[String(item.exId)];
+        if (!exercise || !expectedTemplate || !remote || String(remote.exercise_template_id) !== String(expectedTemplate)) {
+          issues.push("Mapping for " + (exercise?.name || "an exercise") + " in " + day.name + " needs review.");
+          return;
+        }
+        const sets = (remote.sets || [])
+          .filter(set => String(set.type || "normal").toLowerCase() === "normal")
+          .map(set => ({
+            weight: Number(set.weight_kg) * (state.unit === "lb" ? 2.2046226218 : 1),
+            reps: Number(set.reps),
+          }))
+          .filter(set => Number.isFinite(set.weight) && set.weight >= 0 && Number.isInteger(set.reps) && set.reps > 0);
+        if (sets.length) targets[String(itemIndex)] = sets;
+        else issues.push("No valid normal sets for " + exercise.name + " in " + day.name + "; kept the last imported target.");
+      });
+      profile.routineTargets = { ...(profile.routineTargets || {}), [dayId]: targets };
+      profile.routineSnapshots = { ...(profile.routineSnapshots || {}), [routineId]: routine };
+      hevySave(profile);
+      return issues.length ? { dayId, error: issues.join(" ") } : { dayId };
+    } catch (error) {
+      return { dayId, error: "Could not refresh " + day.name + ": " + error.message };
+    }
+  }));
+  try {
+    await hevyImportHistoryForSync(profile);
+    outcomes.push({ history: true });
+  } catch (error) {
+    outcomes.push({ error: "Could not refresh workout history: " + error.message });
+  }
+  return outcomes;
+}
+
+function hevyRoutineTargetForDay(dayId, itemIndex) {
+  const profile = hevyMeta();
+  if (!profile || String(profile.accountId) !== String(hevyRuntimeAccount)) return null;
+  return profile.routineTargets?.[String(dayId)]?.[String(itemIndex)] || null;
+}
+
+async function hevyImportHistoryForSync(profile) {
+  const weeks = hevyImportLookbackWeeks();
+  const importTime = Date.now();
+  const workouts = await hevyFetchPages("/api/hevy/workouts", null, "workouts", 10, 100);
+  const fullHistory = [];
+  for (const listed of workouts) {
+    const listedAt = Date.parse(listed.start_time || listed.created_at || "");
+    if (Number.isFinite(listedAt) && (listedAt < importTime - weeks * 7 * 86400000 || listedAt > importTime)) continue;
+    const detail = Array.isArray(listed.exercises) ? listed : await hevyRequest("/api/hevy/workouts/" + encodeURIComponent(listed.id));
+    const workout = detail.workout || detail;
+    fullHistory.push({ ...workout, id: workout.id || listed.id });
+  }
+  const imported = hevyBuildImportedLog(fullHistory, profile, importTime, weeks);
+  const previousRange = Date.parse(profile.importedRangeStart || "");
+  const rangeStart = new Date(Math.min(imported.cutoff, Number.isFinite(previousRange) ? previousRange : imported.cutoff)).toISOString();
+  hevyReplaceImportedLog(imported.entries, profile.accountId, rangeStart);
+  persist();
+  hevySaveImportSummary(imported.recentWorkouts, imported.best, imported.workoutCount, imported.entries.length);
+  hevyRenderImport(imported.best, imported.workoutCount, imported.entries.length);
+  profile.importedRangeStart = new Date(imported.cutoff).toISOString();
+  profile.importedLookbackWeeks = weeks;
+  profile.lastImportAt = new Date(importTime).toISOString();
+  profile.lastImportedSetCount = imported.entries.length;
+  profile.lastImportProgressed = false;
+  hevySave(profile);
+}
+
 function hevyTodaySync() {
   const profile = hevyMeta();
-  if (!hevyRuntimeAccount || !profile?.enabled || hevyValidateSetup(profile).length) {
+  if (!hevyRuntimeAccount || !profile?.enabled) {
+    document.querySelector?.('.tab[data-page="settings"]')?.click?.();
     $("#hevyWizard").hidden = false;
     hevySetStatus(!hevyRuntimeAccount
       ? "Connect your Hevy account and finish setup here before syncing."
-      : "Finish or review the exercise and day mappings in Hevy setup before syncing.");
+      : "Confirm the Hevy account setup before refreshing.");
     $("#hevySettings").scrollIntoView?.({ behavior: "smooth", block: "start" });
     return;
   }
@@ -1011,8 +1282,16 @@ function renderHevyControls() {
   const profile = hevyMeta();
   const errors = hevyValidateSetup(profile);
   $("#hevyPreview").disabled = errors.length > 0;
-  $("#hevyTodaySync").disabled = hevySyncBusy;
-  $("#hevyTodaySync").textContent = hevySyncBusy ? "Syncing Hevy…" : (profile?.enabled && !errors.length ? "Sync Hevy now" : "Set up Hevy sync");
+  $('#hevyEnableSync').disabled = hevySyncBusy;
+  $('#hevyAutoMatch').disabled = hevySyncBusy;
+  $('#hevyPreview').disabled = hevySyncBusy || errors.length > 0;
+  $("#hevyTodaySync").disabled = hevySyncBusy || !profile?.enabled;
+  $("#hevyTodaySync").textContent = hevySyncBusy ? "Refreshing from Hevy." :
+    (profile?.enabled ? "Refresh all days from Hevy" : "Review & sync all days");
+  const summary = $('#hevyAutoMatchSummary');
+  summary.textContent = errors.length ? errors.length + ' setup issues need attention. Review the red items below.' :
+    hevyActiveExercises().length + ' exercises and ' + hevyActiveDays().length + ' days matched. Review the changes, then sync all days.';
+  summary.className = errors.length ? 'tiny hevy-warning' : 'tiny good';
 }
 function hevySaveImportSummary(records, summary, count, setCount) {
   const profile = hevyMeta();
@@ -1173,6 +1452,8 @@ function renderHevy() {
 }
 function initHevy() {
   $("#hevyConnect").onclick = () => hevyConnect();
+  $('#hevyAutoMatch').onclick = hevyAutoMatchAndReview;
+  $('#hevyReviewRemoteChanges').onclick = () => hevyReviewRemoteChanges().catch(error => hevySetStatus(error.message, true));
   $("#hevySaveKey").onclick = async () => {
     const field = $("#hevyApiKey");
     const candidate = field.value.trim();
@@ -1190,14 +1471,14 @@ function initHevy() {
         await hevyConnect();
       } catch (error) {
         field.value = "";
-        hevySetStatus(error.message);
+        hevySetStatus(error.message, true);
       }
     } else {
       try {
         await hevyRequest("/api/key", { method: "POST", body: JSON.stringify({ api_key: candidate }) });
         field.value = "";
         await hevyConnect();
-      } catch (error) { hevySetStatus(error.message); }
+      } catch (error) { hevySetStatus(error.message, true); }
     }
   };
   $("#hevyForgetKey").onclick = async () => {
@@ -1214,7 +1495,7 @@ function initHevy() {
         $("#hevyApiKey").value = "";
         $("#hevyWizard").hidden = true;
         hevySetStatus("Saved key removed. Enter it again to reconnect; mappings remain saved on this device.");
-      } catch (error) { hevySetStatus(error.message); }
+      } catch (error) { hevySetStatus(error.message, true); }
       return;
     }
     try {
@@ -1222,16 +1503,16 @@ function initHevy() {
       $("#hevyApiKey").value = "";
       if (status.configured) await hevyConnect();
       else { hevyRuntimeAccount = null; $("#hevyWizard").hidden = true; hevySetStatus("Entered key forgotten. No companion key is configured."); }
-    } catch (error) { hevySetStatus(error.message); }
+    } catch (error) { hevySetStatus(error.message, true); }
   };
   $("#hevySaveExerciseMap").onclick = () => {
-    try { hevySaveExerciseMappings(); } catch (error) { hevySetStatus(error.message); }
+    try { hevySaveExerciseMappings(); } catch (error) { hevySetStatus(error.message, true); }
   };
   $("#hevySaveDayMap").onclick = () => {
-    try { hevySaveDayMappings(); } catch (error) { hevySetStatus(error.message); }
+    try { hevySaveDayMappings(); } catch (error) { hevySetStatus(error.message, true); }
   };
-  $("#hevyPreview").onclick = () => hevyReviewAllRoutines().catch(error => hevySetStatus(error.message));
-  $("#hevyEnableSync").onclick = () => hevyConfirmInitialSync().catch(error => hevySetStatus(error.message));
+  $("#hevyPreview").onclick = () => hevyReviewAllRoutines().catch(error => hevySetStatus(error.message, true));
+  $("#hevyEnableSync").onclick = () => hevyConfirmInitialSync().catch(error => hevySetStatus(error.message, true));
   $("#hevyTodaySync").onclick = hevyTodaySync;
   $("#hevyResetSetup").onclick = () => {
     const profile = hevyMeta();

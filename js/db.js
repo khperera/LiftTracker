@@ -1,5 +1,5 @@
 /* ---------- SQLite Storage Layer ---------- */
-// Uses sql.js (SQLite compiled to WASM) loaded from CDN.
+// Uses bundled sql.js (SQLite compiled to WASM), including offline/file:// use.
 // The database binary is serialized as base64 in localStorage under DB_STORE_KEY.
 // The in-memory `state` object remains the working copy; persist() writes here.
 
@@ -324,8 +324,7 @@ function migrateLegacyState(s) {
 
 async function initDatabase() {
   const SQL = await initSqlJs({
-    locateFile: file =>
-      `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`
+    wasmBinary: Uint8Array.from(atob(LIFTTRACKER_SQL_WASM_BASE64), char => char.charCodeAt(0))
   });
 
   const saved = localStorage.getItem(DB_STORE_KEY);
