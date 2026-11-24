@@ -168,7 +168,7 @@
       </div>
       <div class="card" id="hevySettings">
         <h3>Hevy sync</h3>
-        <p class="tiny">Map each exercise and active training day once. Android saves your API key encrypted with Android Keystore on this device; browser use keeps the key in the local companion session.</p>
+        <p class="tiny">Hevy is the source of truth. Refresh reads its latest routine targets and completed workouts into LiftTracker. Differences from the local cache are imported, not blocked.</p>
         <p class="tiny">LiftTracker’s standard Export/Import includes a separate, account-bound backup of exercise, day, and routine-occurrence mappings. The API key is never exported. Imported mappings require reconnecting to Hevy and reviewing setup before routine sync is enabled.</p>
         <label for="hevyApiKey">Hevy API key</label>
         <div class="row"><input id="hevyApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key" style="flex:1;min-width:180px;"><button id="hevySaveKey">Use key</button><button id="hevyForgetKey">Forget key</button></div>
@@ -176,9 +176,10 @@
         <div class="row"><button id="hevyConnect">Connect and load my Hevy routines</button><span id="hevyStatus" class="tiny">Not connected</span></div>
         <div id="hevyWizard" hidden>
           <div class="card hevy-auto-setup">
-            <h4>Match and sync every training day</h4>
+            <h4>Refresh every training day from Hevy</h4>
             <p class="tiny">Unique exercise and day matches are filled automatically when you connect. Existing choices are kept. Red items need review; ambiguous matches are left for you to choose.</p>
             <button id="hevyAutoMatch">Auto-match exercises &amp; days</button>
+            <button id="hevyRefreshFromSettings">Refresh all days from Hevy</button>
             <div id="hevyAutoMatchSummary" class="tiny" aria-live="polite"></div>
           </div>
           <h4>1. Confirm exercise matches</h4>
@@ -189,15 +190,19 @@
           <p class="tiny">Days are matched by name and exercise coverage. Each day needs its own Hevy routine. If an exercise appears more than once in a routine, choose its exact occurrence.</p>
           <div id="hevyDayMappings"></div>
           <button id="hevySaveDayMap">Save day and occurrence matches</button>
-          <h4>3. Review the full sync</h4>
+          <details id="hevyAdvancedPush">
+          <summary>Advanced: send local prescriptions to Hevy</summary>
+          <p class="tiny">This separate action writes to Hevy. It is not part of Refresh, which only imports Hevy data.</p>
+          <h4>Review the outgoing plan</h4>
           <p class="tiny">Review every routine before the first write. LiftTracker will prepare all mapped routines for the selected week. Each exercise gets one prescribed top set, then template sets minus one five-rep mini sets at the load derived from 13 reps. Warmups and special sets stay intact.</p>
           <button id="hevyPreview">Check all days for differences</button>
           <div id="hevyPreviewResults" class="tiny" aria-live="polite"></div>
           <button id="hevyReviewRemoteChanges" hidden>Review latest Hevy versions</button>
           <button id="hevyEnableSync" hidden>Sync all mapped days</button>
-          <p class="tiny">Routine updates happen only when you press the Hevy button on Today or confirm the initial sync below.</p>
-          <button id="hevyResetSetup">Clear mappings and start over</button>
+          <p class="tiny">Only confirming this outgoing review updates Hevy routines. The Refresh button on Today never writes to Hevy.</p>
           <p class="tiny">Sync updates Hevy routines; it does not create a completed workout or launch Hevy. Conflicts stop the batch before any write. Hevy saves routines one at a time, so a connection failure during saving can leave some routines updated; check status and review again before retrying.</p>
+          </details>
+          <button id="hevyResetSetup">Clear mappings and start over</button>
           <h4>Recent Hevy training</h4>
           <p class="tiny">Import mapped working sets from the selected lookback and add them to LiftTracker’s workout log. Missing Hevy RPE is recorded as RPE 10; without a known historical program week, target RPE is left blank and Close Week uses its usual 8.5 fallback. After import, the regular Close Week confirmation can progress TMs. The existing code scores sets from the last 7 days and uses best e1RM from the last 42 days; its RPE score is calculated but currently does not change the TM result.</p>
           <label for="hevyLookbackWeeks">Look back (weeks; up to 6 because TM reference uses 42 days)</label>

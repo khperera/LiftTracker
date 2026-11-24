@@ -57,6 +57,12 @@ On Today, **Refresh all days from Hevy** reads current routine weights/reps and
 completed workout history, including PRs and edits. It does not write to Hevy.
 A day that cannot be refreshed keeps its previous targets while other days update.
 The separate review-and-push controls in Settings still require an explicit action.
+Refresh never requires approval to push a local plan, and connecting or matching
+does not run that outgoing conflict check. Fresh Hevy targets replace cached
+targets even when their weights/reps differ; reordered unique exercises are
+matched by their Hevy template IDs. Workout history is reconciled only within
+the fetched lookback window, preserving older imported history. The outgoing
+controls are grouped under **Advanced: send local prescriptions to Hevy**.
 
 On Android, **Export** opens the system Save dialog. Choose Downloads and save
 the JSON file. Backups are staged in app cache so a large training history does

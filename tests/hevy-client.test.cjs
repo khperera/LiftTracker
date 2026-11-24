@@ -412,7 +412,8 @@ test("Today refresh reads every Hevy routine and replaces edited workout history
   });
   const profile = {
     accountId: "acct", exerciseMap: { 11: "bench" }, dayRoutines: { 1: "a", 2: "b" },
-    dayOccurrences: { 1: { 0: 0 }, 2: { 0: 0 } }, enabled: true, routineTargets: {},
+    dayOccurrences: { 1: { 0: 0 }, 2: { 0: 0 } }, enabled: false, routineTargets: {},
+    routineSnapshots: { a:{ title:'Stale local snapshot' } }, syncStatus:'failed', syncError:'Old conflict',
   };
   h.values.set("lifttracker_hevy_setup_v2", JSON.stringify({ activeAccount: "acct", profiles: { acct: profile } }));
   vm.runInContext('hevyRuntimeAccount = "acct"', h.ctx);
@@ -468,19 +469,36 @@ test("partial refresh keeps failed day targets while updating successful days", 
   assert.match(saved.syncError, /workout history/);
 });
 
-test("Today sync button routes incomplete setup to mapping and never writes early", async () => {
-  let requests = 0;
-  const h = context({ fetch: async () => { requests++; throw new Error("unexpected request"); } });
+test("Today refresh does not require outgoing sync approval", async () => {
+  let refreshes = 0;
+  const h = context();
   h.values.set("lifttracker_hevy_setup_v2", JSON.stringify({
     activeAccount: "acct", profiles: { acct: { accountId: "acct", exerciseMap: {}, dayRoutines: {}, dayOccurrences: {}, enabled: false } },
   }));
   vm.runInContext('hevyRuntimeAccount = "acct"', h.ctx);
+  h.ctx.hevySyncAll = async () => { refreshes++; };
   h.getElement("#hevyWizard").hidden = true;
   vm.runInContext("initHevy()", h.ctx);
   await h.getElement("#hevyTodaySync").onclick();
-  assert.equal(requests, 0);
-  assert.equal(h.getElement("#hevyWizard").hidden, false);
-  assert.match(h.getElement("#hevyStatus").textContent, /Confirm the Hevy account setup/);
+  assert.equal(refreshes, 1);
+  assert.equal(h.getElement("#hevyTodaySync").disabled, false);
+  assert.equal(h.getElement("#hevyTodaySync").textContent, 'Refresh all days from Hevy');
+});
+
+test('history refresh preserves imported sets outside the requested lookback window', async () => {
+  const date = new Date(Date.now() - 7 * 7 * 86400000).toISOString();
+  const old = { exId:11, date, weight:90, reps:5, rpe:8, e1rm:120, hevySourceKey:'hevy:acct:old:bench:0:0' };
+  const h = context({ persist() {}, state:{ unit:'kg', log:[old] },
+    fetch:async () => ({ ok:true, status:200, json:async () => ({ workouts:[] }) }) });
+  const profile = { accountId:'acct', exerciseMap:{11:'bench'}, dayRoutines:{},
+    importedRangeStart:new Date(Date.now() - 8 * 7 * 86400000).toISOString() };
+  h.values.set('lifttracker_hevy_setup_v2',JSON.stringify({activeAccount:'acct',profiles:{acct:profile}}));
+  h.getElement('#hevyLookbackWeeks').value = '6';
+  h.ctx.profileUnderTest = profile;
+  await vm.runInContext('hevyImportHistoryForSync(profileUnderTest)',h.ctx);
+  assert.equal(h.ctx.state.log.length,1);
+  assert.equal(h.ctx.state.log[0].hevySourceKey,old.hevySourceKey);
+  assert.equal(JSON.parse(h.values.get('lifttracker_hevy_setup_v2')).profiles.acct.importedSummary.setCount,0);
 });
 
 test("failed initial sync confirmation persists its failure state and timestamp", async () => {
@@ -583,7 +601,7 @@ test("saved Android key reconnects read-only and restores this account's mapping
   assert.equal(restored.autoSync, false);
   assert.match(h.getElement("#hevyKeyState").textContent, /saved securely/);
   assert.match(h.getElement("#hevyCurrentState").textContent, /1\/1 exercises, 2\/2 days/);
-  assert.match(h.getElement("#hevyCurrentState").textContent, /Verified for the connected account/);
+  assert.match(h.getElement("#hevyCurrentState").textContent, /Connected and ready to refresh from Hevy/);
   assert.match(h.getElement("#hevyCurrentState").textContent, /Last successful sync/);
   assert.equal([...h.values.values()].some(value => String(value).includes(storedKey)), false);
 });

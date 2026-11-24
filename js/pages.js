@@ -86,7 +86,8 @@ function renderToday() {
     let prescribedLoad = prescribeLoad(exercise.tm, targetReps, scheduledRPE, state.unit, state.settings.minJump);
     let prescribedSets = item.sets;
     const hevyTarget = typeof hevyRoutineTargetForDay === 'function' ? hevyRoutineTargetForDay(dayId, itemIndex) : null;
-    const hevyTargetSummary = hevyTarget?.length ? hevyTarget.map(set => fmt(set.weight) + ' x ' + set.reps).join('; ') : '';
+    const formatHevyWeight = weight => String(Number(weight.toFixed(2)));
+    const hevyTargetSummary = hevyTarget?.length ? hevyTarget.map(set => formatHevyWeight(set.weight) + ' x ' + set.reps).join('; ') : '';
     if (hevyTarget?.length) {
       prescribedLoad = hevyTarget[0].weight;
       targetReps = hevyTarget[0].reps;
@@ -102,11 +103,11 @@ const exerciseCard = document.createElement('div');
       <div class="row" style="justify-content: space-between; align-items: center;">
       <div>
         <div><strong>${exercise.name}</strong> <span class="pill">${exercise.cat}</span></div>
-        <div class="tiny">TM ${fmt(exercise.tm)} ${state.unit} - ${hevyTarget?.length ? 'Hevy routine sets' : 'Expected'}: <b>${hevyTarget?.length ? hevyTargetSummary : fmt(prescribedLoad) + ' x ' + targetReps + ' x ' + prescribedSets}</b> @ RPE ${scheduledRPE}${hevyTarget?.length ? ' (synced from Hevy)' : ''}</div>
-        <div class="tiny">Myorep load: <b>${fmt(prescribedLoad_myo)}</b> @ RPE ${scheduledRPE}</div>
+        <div class="tiny">TM ${fmt(exercise.tm)} ${state.unit} - ${hevyTarget?.length ? 'Hevy routine sets' : 'Expected'}: <b>${hevyTarget?.length ? hevyTargetSummary : fmt(prescribedLoad) + ' x ' + targetReps + ' x ' + prescribedSets}</b> ${hevyTarget?.length ? '(synced from Hevy)' : '@ RPE ' + scheduledRPE}</div>
+        <div class="tiny">${hevyTarget?.length ? 'Local myorep suggestion' : 'Myorep load'}: <b>${fmt(prescribedLoad_myo)}</b> @ RPE ${scheduledRPE}</div>
       </div>
       <div class="row">
-        <div><label>Weight</label><input type="number" step="0.5" value="${fmt(prescribedLoad)}" style="width: 110px;" class="weight-input"></div>
+        <div><label>Weight</label><input type="number" step="0.5" value="${hevyTarget?.length ? formatHevyWeight(prescribedLoad) : fmt(prescribedLoad)}" style="width: 110px;" class="weight-input"></div>
         <div><label>Reps</label><input type="number" value="${targetReps}" style="width: 80px;" class="reps-input"></div>
         <div><label>RPE</label><input type="number" step="0.5" value="${scheduledRPE}" style="width: 80px;" class="rpe-input"></div>
         <div><label>&nbsp;</label><button class="log-btn">Add Set</button></div>
