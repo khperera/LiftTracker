@@ -1,11 +1,55 @@
 # LiftTracker
 
-A modular, **vanilla HTML/CSS/JavaScript** weightlifting tracker that runs entirely in the browser. No build step, no bundler, no backend, and no framework required.
+**Plan your lifting, track your progress, and sync with Hevy.**
+
+LiftTracker turns your training maxes, rep ranges, and effort targets into plate-rounded workout prescriptions. Build your own training days, adjust progression across a training cycle, and see how your strength changes over time. A recovery planner helps fit lifting and cycling into a repeating two-week schedule.
+
+Use it in a browser or as an Android app. Workout data is stored locally in SQLite, and logging and charts work offline. The app uses **vanilla HTML/CSS/JavaScript** with no framework; you can open `index.html` directly without building it.
+
+[Quick start](#quick-start) · [Hevy integration](#hevy-integration) · [Screenshots](#screenshots) · [Development](#development)
+
+## Hevy integration
+
+**Keep logging workouts in Hevy and use LiftTracker to plan what comes next.**
+
+- **Import completed workouts:** bring mapped working sets into LiftTracker's history and use their estimated one-rep maxes and recent performance trends as strength references.
+- **Send your plan to Hevy:** sync LiftTracker's calculated sets, reps, and plate-rounded weights to your mapped Hevy routines for the selected week.
+- **Match your exercises and training days:** unique matches are filled automatically; review ambiguous or missing matches before syncing.
+
+Sync imports performance first, then updates routines. Hevy is the source of truth for completed workouts; LiftTracker calculates the training plan. Sync does not edit completed Hevy workouts. Connecting alone never writes to your routines.
+
+You'll need a Hevy API key. Android connects directly; browser use connects through the optional local companion server. See [connection and setup](#hevy-connection) below.
+
+## Screenshots
+
+Captured from the app with **synthetic sample workouts**. Hevy setup is shown disconnected, with no account or API key. Click any image to view it at full size.
+
+**Today's workout** — prescribed loads, reps, and RPE alongside set logging and Hevy sync controls.
+
+![LiftTracker Today screen showing an upper-body workout with prescribed weights, reps, RPE, and Hevy sync controls](docs/screenshots/today-desktop.png)
+
+| Plan your progression | See your strength trends |
+| --- | --- |
+| [![Progression screen with editable RPE and rep schedules across a six-week training cycle](docs/screenshots/progression.png)](docs/screenshots/progression.png) | [![Analytics screen showing eight weeks of sample bench press estimated one-rep maxes, lifted weights, and reps](docs/screenshots/analytics.png)](docs/screenshots/analytics.png) |
+| Drag chart points to adjust effort and rep targets by body part, week, and session. | Compare estimated one-rep maxes, weights, reps, and trends over your chosen period. |
+| **Fit lifting around cycling** | **Connect your Hevy training** |
+| [![Recovery Planner showing a two-week lifting and cycling schedule with day locks](docs/screenshots/recovery-planner.png)](docs/screenshots/recovery-planner.png) | [![Hevy integration settings showing API key entry and connection controls without credentials](docs/screenshots/hevy-integration.png)](docs/screenshots/hevy-integration.png) |
+| Plan a repeating 14-day schedule with recovery constraints and optional day locks. | Connect with an API key, match exercises and days, then import history and sync routines. |
+
+<details>
+<summary>See the mobile workout view</summary>
+
+The same workout controls adapt to a phone-sized screen.
+
+<a href="docs/screenshots/today-mobile.png"><img src="docs/screenshots/today-mobile.png" alt="Mobile Today screen with Hevy controls and stacked exercise cards for logging weights, reps, and RPE" width="280"></a>
+
+</details>
 
 LiftTracker workout data and Recovery Planner settings are stored separately in browser storage. Planner schedules persist in this browser, but they are not included in LiftTracker JSON export/import. The planner files are included in the production build.
 
 ## Features
 
+- **Hevy integration** to import completed workouts and sync calculated prescriptions to your Hevy routines
 - **6-week block periodization** with automatic deload weeks
 - **RPE (Rate of Perceived Exertion) tracking** with body-part specific targets
 - **Training Max progression** that automatically adjusts based on weekly performance
@@ -15,7 +59,8 @@ LiftTracker workout data and Recovery Planner settings are stored separately in 
 - **Session logging** with weight, reps, and RPE
 - **Exercise templates** for A/B upper/lower splits
 - **Data export/import** to backup and restore your training data
-- **Responsive design** with dark mode
+- **Recovery planning** for a repeating two-week lifting and cycling schedule
+- **Responsive design** with seven themes, including dark and light options
 
 ## Quick Start
 
@@ -25,12 +70,85 @@ LiftTracker workout data and Recovery Planner settings are stored separately in 
 4. Log your lifts with weight, reps, and RPE
 5. View progression trends and analytics
 
+## Hevy connection
+
+In Android, open the Hevy card on **Today**, paste your API key, and choose **Use key**. The app validates and stores it encrypted with an AES/GCM key held by Android Keystore; only encrypted data is kept in app-private preferences, excluded from Android backup. The key is restored to runtime memory after restart and sent directly to Hevy with Capacitor native HTTP. **Forget key** removes the encrypted value and its Keystore key. In a regular browser, direct Hevy access depends on Hevy's CORS policy, so use the companion server below. The browser sends the key to the loopback companion, which keeps it in memory or reads `HEVY_API_KEY`. The API key is never placed in LiftTracker state or exports.
+
+On Android, **Export** opens the system Save As picker and starts in Downloads when the device supports it. Confirm the destination in the picker; the resulting JSON is stored in the visible location you select, not in the restricted `Android/data` app folder. If the picker is cancelled, no file is written.
+
+Exercise and day mappings are stored locally per Hevy account and survive app restarts. The Today page reports saved mapping counts, whether the current account mappings have been verified after connecting, and the last sync outcome/time. Restoring a saved API key reconnects for a read-only mapping refresh; it never syncs automatically.
+
+The normal LiftTracker **Export** includes a versioned, whitelisted copy of each Hevy account's exercise, day-to-routine, and routine-occurrence mappings. Importing a file with mappings restores them under their account IDs but clears saved routine snapshots and sync approval; reconnect and review setup before syncing. Importing an older file without a Hevy mapping section leaves existing mappings unchanged. API keys, routine snapshots, and cached workout data are never included in the mapping backup.
+
+Connecting automatically saves unique exercise and day matches; ambiguous matches need manual selection. Each training day maps to a distinct Hevy routine. Missing exercises must be added in Hevy manually. Connecting never changes routines; pressing **Sync all days with Hevy** starts the import, calculation and routine updates. Previewing the outgoing plan is optional.
+
+Sync first imports completed Hevy sets. Their best e1RM in the selected 1–6 week window replaces each mapped exercise's strength reference, even if the prior local TM was higher. Weekly best e1RMs show recent increases or decreases; missing measurements retain the existing TM. Routine target weights never establish strength. The app then determines sets, reps, RPE and plate-rounded loads from its templates and schedules. Each exercise receives the Today top set plus template sets minus one five-rep mini sets at the 13-rep-derived load. Managed RPE notes are updated while other notes, warmups, special sets, rest times, supersets and unrelated exercises are preserved.
+
+Routine differences and old snapshots do not block sync. Each routine is freshly read and uniquely reordered exercises are matched by template ID before updating. A missing or ambiguous exercise is flagged red for manual correction and its day is skipped; other matched days can sync. A history read failure prevents all routine writes. Routine saves happen individually, so a save failure can leave other days updated. Repeating an unchanged sync sends no redundant updates. Sync changes routines, not completed workouts.
+
+Hevy history import is manual from the **Import Hevy history & close week** button on Today or the matching Settings button. Choose a 1–6 week lookback (default 6, matching LiftTracker's 42-day rolling e1RM window). The app fetches at most 1,000 recent workouts (100 pages of 10), then imports eligible mapped working sets whose workout dates fall in that range. It uses the set's Hevy RPE when valid, otherwise RPE 10, and computes e1RM with LiftTracker's existing formula. These sets are added to the normal History log and are persisted in SQLite with stable account/workout/exercise-occurrence/set IDs; repeating an import updates changed sets and removes deleted sets within the covered range without duplicating them or touching manual logs. Previously imported records outside the refreshed range remain in the log.
+
+After importing, LiftTracker asks the same Close Week confirmation before progressing TMs. If you decline, the sets are still imported but TMs are unchanged. The current Close Week behavior scores sets from the last 7 days and references the best e1RM from the last 42 days; imported RPE is recorded and the existing scoring fallback is 8.5 when no target RPE is known, but the current progression function computes an RPE-based candidate and does not apply it. Its actual TM update is the maximum of the current TM and best rolling 42-day e1RM. This import does not replay several historical Close Weeks or infer historical target RPEs.
+
+For browser use, start the companion and open `http://127.0.0.1:8787`:
+
+```sh
+python3 hevy-server.py
+```
+
+The browser companion forgets a session key when it exits or when you choose **Forget key**. Live Hevy API validation requires access to `api.hevyapp.com`.
+
+## Android backups and Hevy setup
+
+**Sync all days with Hevy** imports performance first and sends the app's
+prescriptions second. Hevy owns completed workout measurements; LiftTracker owns
+the training plan. The obsolete routine-target cache is removed on sync, and
+Today always displays the app's calculated prescription. History is reconciled
+only within the fetched lookback window, preserving older imported history and
+manual logs. Weekly trends compare the last seven days with the preceding seven;
+no comparison is shown without measurements in both periods. Repeating sync
+does not apply a percentage increase again or advance the program week.
+
+On Android, **Export** opens the system Save dialog. Choose Downloads and save
+the JSON file. Backups are staged in app cache so a large training history does
+not exceed Android's saved-activity message limit. Cancelling removes the
+temporary file. The staged backup also survives an app process restart while
+the picker is open.
+
+Saved mappings and connection details survive app updates. Similar variants,
+repeated occurrences and missing exercises appear in red for manual correction.
+Changes to routine weights, reps or notes are accepted as the fresh merge base,
+without a remote-conflict approval step.
+
+SQLite and chart dependencies are bundled under `assets/vendor` so local,
+file-based and Android use work offline. Regenerate them from the pinned npm
+packages with `npm run build` (or `node scripts/build.cjs --vendor-only`).
+
+Validation commands:
+
+```sh
+npm ci
+npm test
+npm run test:unit
+python -m unittest tests.test_hevy_server
+npm run build
+npx cap sync android
+```
+
+With Java 17 and an Android SDK configured, build a separate testing copy with
+`android/gradlew -p android :app:assembleDebug -PsideBySide`. It installs as
+**LiftTracker Fixed** (`com.lifttracker.app.fixed`), preserving the existing app.
+Omit `-PsideBySide` when building an update signed with the original app's key.
+
+Run `npm run preview` to serve the app at `http://127.0.0.1:8765`.
+
 ## Project Structure
 
 ```
 scripts/
 ├── index.html              # HTML entry point
 ├── planner.html            # 14-day concurrent training recovery planner
+├── hevy-server.py          # Optional loopback companion; holds the API key in memory
 ├── css/
 │   └── styles.css          # All styles
 ├── js/
@@ -41,9 +159,12 @@ scripts/
 │   ├── pages.js            # Rendering for all pages
 │   ├── progression.js      # Interactive progression charts
 │   ├── analytics.js        # Trend analysis and summaries
-│   └── app.js              # App initialization and event listeners
+│   ├── app.js              # App initialization and event listeners
+│   └── hevy.js             # Hevy mapping, routine sync, and workout import
 ├── tests/
-│   └── hamburger.spec.js   # Playwright E2E tests
+│   ├── hamburger.spec.js   # Playwright E2E tests
+│   ├── hevy-client.test.cjs # Hevy mapping/sync/import tests
+│   └── test_hevy_server.py # Companion server safety tests
 └── package.json            # Dev dependency (Playwright)
 ```
 
@@ -136,9 +257,10 @@ Tests verify hamburger menu functionality, page navigation, and tab switching.
 
 ## External Resources
 
-Charts are loaded from CDN at runtime:
+Charts and SQLite dependencies are bundled locally for offline use:
 - Chart.js 4.4.1 (charting library)
 - chartjs-plugin-dragdata 2.2.4 (interactive editing)
+- sql.js 1.10.3 (SQLite storage)
 
 ## Development
 
@@ -146,6 +268,8 @@ Charts are loaded from CDN at runtime:
 - Changes appear immediately in the browser
 - Always call `persist()` after mutating state
 - JavaScript is split across `js/*.js` files loaded via `<script>` tags in `index.html`
+
+To refresh the README screenshots after a UI change, run `node scripts/capture-screenshots.cjs` after installing dependencies with `npm ci`. The capture script uses an installed Chrome browser, a fresh browser context, and synthetic data, with network requests blocked. Set `SCREENSHOT_BROWSER=msedge` to use Edge instead. Images are saved under `docs/screenshots/` and are not included in the app build.
 
 ## License
 
