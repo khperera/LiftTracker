@@ -383,3 +383,6 @@ input, select, textarea { max-width:100%; }
 /* The planner has its own layout and styles inside a same-origin frame. */
 .planner-frame { max-width: 100%; }
 @media (max-width: 600px) { .planner-frame { height: calc(100vh - 70px) !important; min-height: 700px !important; } }
+
+.hevy-note { color:var(--muted); }
+.hevy-unmatched { border:1px solid var(--muted); border-radius:10px; padding:10px; }

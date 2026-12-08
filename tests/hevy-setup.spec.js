@@ -128,19 +128,21 @@ test('reconnecting does not invoke an outgoing conflict check', async ({ page })
   expect(writes).toEqual(['a','b']);
 });
 
-test('missing routine exercises stay red for manual correction while matched days sync', async ({ page }, testInfo) => {
+test('missing routine exercises show neutral notices while matched days sync', async ({ page }, testInfo) => {
   await page.setViewportSize({ width:393, height:852 });
   const { writes } = await setup(page, { missing:true });
-  await expect(page.locator('.hevy-occurrence-row.hevy-issue')).toHaveCount(1);
-  await expect(page.locator('.hevy-occurrence-row .hevy-warning')).toContainText('Not in this routine');
+  await expect(page.locator('.hevy-occurrence-row.hevy-unmatched')).toHaveCount(1);
+  await expect(page.locator('.hevy-occurrence-row .hevy-note')).toContainText('Not in this routine');
   await expect(page.locator('#hevyPreview')).toBeDisabled();
   await expect(page.locator('#hevyEnableSync')).toBeHidden();
-  await expect(page.locator('#hevyAutoMatchSummary')).toHaveCSS('color', 'rgb(255, 144, 134)');
+  await expect(page.locator('#hevyAutoMatchSummary')).not.toHaveClass(/hevy-warning/);
   expect(writes).toEqual([]);
   await page.locator('#hevyRefreshFromSettings').click();
-  await expect(page.locator('#hevyStatus')).toContainText('Sync partially completed');
+  await expect(page.locator('#hevyStatus')).toContainText('Synced Hevy performance');
+  await expect(page.locator('#hevyStatus')).not.toHaveClass(/hevy-warning/);
+  await expect(page.locator('#hevyCurrentState')).not.toHaveClass(/hevy-warning/);
   expect(writes).toEqual(['a']);
-  await page.locator('.hevy-day-map.hevy-issue').scrollIntoViewIfNeeded();
+  await page.locator('.hevy-day-map.hevy-unmatched').scrollIntoViewIfNeeded();
   await page.screenshot({ path:testInfo.outputPath('missing-exercise.png') });
 });
 
@@ -155,18 +157,20 @@ test('matched exercises sync within a day containing an unmapped exercise', asyn
   });
   const squatBefore = JSON.parse(JSON.stringify(remote.b.exercises[0].sets));
   await page.locator('#hevyRefreshFromSettings').click();
-  await expect(page.locator('#hevyStatus')).toContainText('Sync partially completed');
+  await expect(page.locator('#hevyStatus')).toContainText('Synced Hevy performance');
+  await expect(page.locator('#hevyStatus')).not.toHaveClass(/hevy-warning/);
+  await expect(page.locator('#hevyCurrentState')).not.toHaveClass(/hevy-warning/);
   await expect(page.locator('#hevyStatus')).toContainText('Unmapped lift');
   expect(writes).toEqual(['a', 'b']);
   expect(remote.a.exercises).toHaveLength(1);
   expect(remote.a.exercises[0].notes).toContain('LiftTracker target RPE:');
   expect(remote.b.exercises[0].sets).not.toEqual(squatBefore);
-  expect(await page.evaluate(() => hevyMeta().syncStatus)).toBe('partial');
+  expect(await page.evaluate(() => hevyMeta().syncStatus)).toBe('success');
 });
 
-test('ambiguous variants remain red and are never saved as automatic matches', async ({ page }) => {
+test('ambiguous variants remain neutral and are never saved as automatic matches', async ({ page }) => {
   const { writes } = await setup(page, { ambiguous:true });
-  await expect(page.locator('.hevy-map-row.hevy-issue')).toHaveCount(1);
+  await expect(page.locator('.hevy-map-row.hevy-unmatched')).toHaveCount(1);
   expect(await page.evaluate(() => hevyMeta().exerciseMap['1'])).toBeUndefined();
   await expect(page.locator('#hevyPreview')).toBeDisabled();
   expect(writes).toEqual([]);
@@ -199,7 +203,7 @@ test('a removed routine exercise is detected during refresh before any write', a
   remote.a.exercises = [];
   await page.locator('#hevyPreview').click();
   await expect(page.locator('#hevyStatus')).toContainText('routine contents changed');
-  await expect(page.locator('.hevy-occurrence-row.hevy-issue')).toHaveCount(1);
+  await expect(page.locator('.hevy-occurrence-row.hevy-unmatched')).toHaveCount(1);
   await expect(page.locator('#hevyEnableSync')).toBeHidden();
   expect(writes).toEqual([]);
 });

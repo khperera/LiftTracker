@@ -515,8 +515,11 @@ for (const issue of ['unmapped', 'missing', 'ambiguous', 'duplicate', 'deleted']
     assert.equal(remote.a.exercises[0].sets.length, 4);
     assert.deepEqual(remote.a.exercises.slice(1), untouched);
     const saved = JSON.parse(h.values.get('lifttracker_hevy_setup_v2')).profiles.acct;
-    assert.equal(saved.syncStatus, 'partial');
-    assert.match(saved.syncError, /Skipped unmatched exercises/);
+    assert.equal(saved.syncStatus, 'success');
+    assert.equal(saved.syncError, null);
+    assert.equal(h.getElement('#hevyStatus').className, 'tiny');
+    assert.equal(h.getElement('#hevyCurrentState').className, 'tiny');
+    assert.match(saved.syncNotice, /Skipped unmatched exercises/);
     assert.deepEqual(saved.dayOccurrences[1], { 0: 0 });
     writes.length = 0;
     await vm.runInContext('hevySyncAll()', h.ctx);
@@ -534,7 +537,7 @@ test('a day with no matched exercises sends no write and other days still sync',
   h.ctx.hevyRequest = async url => { writes.push(url.split('/').at(-1)); return {}; };
   const outcomes = await vm.runInContext('hevySyncPrescriptions(profile)', h.ctx);
   assert.deepEqual(writes, ['b']);
-  assert.match(outcomes[0].error, /Match Bench Press/);
+  assert.match(outcomes[0].skipped, /Match Bench Press/);
   assert.equal(outcomes[1].error, undefined);
 });
 
