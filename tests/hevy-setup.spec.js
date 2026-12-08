@@ -144,6 +144,26 @@ test('missing routine exercises stay red for manual correction while matched day
   await page.screenshot({ path:testInfo.outputPath('missing-exercise.png') });
 });
 
+test('matched exercises sync within a day containing an unmapped exercise', async ({ page }) => {
+  const { remote, writes } = await setup(page);
+  await page.evaluate(() => {
+    state.exercises.push({ id: 999, name: 'Unmapped lift', cat: 'BACK', tm: 50 });
+    state.templates[0].push({ exId: 999, sets: 2, reps: 5, rpe: 8 });
+    persist();
+    renderHevyDayMappings();
+    renderHevyControls();
+  });
+  const squatBefore = JSON.parse(JSON.stringify(remote.b.exercises[0].sets));
+  await page.locator('#hevyRefreshFromSettings').click();
+  await expect(page.locator('#hevyStatus')).toContainText('Sync partially completed');
+  await expect(page.locator('#hevyStatus')).toContainText('Unmapped lift');
+  expect(writes).toEqual(['a', 'b']);
+  expect(remote.a.exercises).toHaveLength(1);
+  expect(remote.a.exercises[0].notes).toContain('LiftTracker target RPE:');
+  expect(remote.b.exercises[0].sets).not.toEqual(squatBefore);
+  expect(await page.evaluate(() => hevyMeta().syncStatus)).toBe('partial');
+});
+
 test('ambiguous variants remain red and are never saved as automatic matches', async ({ page }) => {
   const { writes } = await setup(page, { ambiguous:true });
   await expect(page.locator('.hevy-map-row.hevy-issue')).toHaveCount(1);

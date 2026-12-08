@@ -441,6 +441,66 @@ test("sync imports performance before planning and sends local sets despite chan
   assert.ok(requests.slice(count).every(r => r.method === 'GET'), 'unchanged sync sends no duplicate updates');
 });
 
+for (const issue of ['unmapped', 'missing', 'ambiguous', 'duplicate', 'deleted']) {
+  test(`sync updates matched exercises when another exercise is ${issue}`, async () => {
+    const h = context({ renderToday() {}, renderHistory() {} });
+    const remote = {
+      a: { id: 'a', title: 'Upper 1', notes: 'Routine cue', exercises: [
+        { exercise_template_id: 'bench', notes: 'Bench cue', sets: [{ type: 'normal', weight_kg: 20, reps: 8 }] },
+        { exercise_template_id: 'other', notes: 'Leave alone', sets: [{ type: 'normal', weight_kg: 15, reps: 12 }] },
+      ] },
+      b: { id: 'b', title: 'Upper 2', exercises: [
+        { exercise_template_id: 'bench', sets: [{ type: 'normal', weight_kg: 20, reps: 8 }] },
+      ] },
+    };
+    if (issue === 'ambiguous') remote.a.exercises.push({ exercise_template_id: 'other', sets: [] });
+    h.ctx.state.exercises.push({ id: 12, name: 'Other lift', cat: 'BACK', tm: 50 });
+    h.ctx.state.templates[1].push({ exId: issue === 'deleted' ? 99 : 12, sets: 2 });
+    const profile = {
+      accountId: 'acct', exerciseMap: { 11: 'bench', ...(issue === 'unmapped' ? {} : { 12: issue === 'duplicate' ? 'bench' : issue === 'missing' ? 'absent' : 'other' }) },
+      dayRoutines: { 1: 'a', 2: 'b' }, dayOccurrences: { 1: { 0: 0 }, 2: { 0: 0 } },
+    };
+    const untouched = remote.a.exercises.slice(1).map(exercise => ({ ...exercise, superset_id: null }));
+    const writes = [];
+    h.ctx.hevyFetchRoutineFresh = async id => JSON.parse(JSON.stringify(remote[id]));
+    h.ctx.hevyRequest = async (url, options) => {
+      const id = url.split('/').at(-1);
+      writes.push(id);
+      remote[id] = JSON.parse(options.body).routine;
+      return {};
+    };
+    h.ctx.hevyImportHistoryForSync = async () => {};
+    h.values.set('lifttracker_hevy_setup_v2', JSON.stringify({ activeAccount: 'acct', profiles: { acct: profile } }));
+    vm.runInContext('hevyRuntimeAccount = "acct"', h.ctx);
+    await vm.runInContext('hevySyncAll()', h.ctx);
+    assert.deepEqual(writes, ['a', 'b']);
+    assert.equal(remote.a.exercises[0].sets[0].weight_kg, 80);
+    assert.equal(remote.a.exercises[0].sets.length, 4);
+    assert.deepEqual(remote.a.exercises.slice(1), untouched);
+    const saved = JSON.parse(h.values.get('lifttracker_hevy_setup_v2')).profiles.acct;
+    assert.equal(saved.syncStatus, 'partial');
+    assert.match(saved.syncError, /Skipped unmatched exercises/);
+    assert.deepEqual(saved.dayOccurrences[1], { 0: 0 });
+    writes.length = 0;
+    await vm.runInContext('hevySyncAll()', h.ctx);
+    assert.deepEqual(writes, [], 'unchanged partial sync sends no redundant writes');
+  });
+}
+
+test('a day with no matched exercises sends no write and other days still sync', async () => {
+  const h = context();
+  const writes = [];
+  h.ctx.profile = { accountId: 'acct', exerciseMap: { 11: 'bench' }, dayRoutines: { 1: 'a', 2: 'b' }, dayOccurrences: {} };
+  h.ctx.hevyFetchRoutineFresh = async id => ({ id, title: id, exercises: [
+    { exercise_template_id: id === 'a' ? 'other' : 'bench', sets: [] },
+  ] });
+  h.ctx.hevyRequest = async url => { writes.push(url.split('/').at(-1)); return {}; };
+  const outcomes = await vm.runInContext('hevySyncPrescriptions(profile)', h.ctx);
+  assert.deepEqual(writes, ['b']);
+  assert.match(outcomes[0].error, /Match Bench Press/);
+  assert.equal(outcomes[1].error, undefined);
+});
+
 test("a history read failure prevents every routine write and leaves strength references unchanged", async () => {
   const requests = [];
   const h = context({

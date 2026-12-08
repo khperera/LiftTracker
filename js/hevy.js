@@ -804,7 +804,7 @@ function hevyRenderCurrentState() {
   const pieces = ["Saved mappings for account " + profile.accountId + ": " + mappedExercises + "/" + activeExercises.length + " exercises, " + mappedDays + "/" + activeDays.length + " days."];
   if (currentAccount) {
     const errors = hevyValidateSetup(profile);
-    pieces.push(errors.length ? "Connected; unmatched items need attention, but other days can still sync: " + errors[0] : "Connected and ready to sync Hevy performance and app prescriptions.");
+    pieces.push(errors.length ? "Connected; matched exercises can sync. Unmatched items need attention: " + errors[0] : "Connected and ready to sync Hevy performance and app prescriptions.");
   } else {
     pieces.push("Not connected; saved mappings remain on this device and will be checked when you reconnect.");
   }
@@ -864,11 +864,12 @@ function hevyValidateSetup(profile = hevyMeta()) {
   if (!activeDays.length) errors.push("There are no active LiftTracker days to sync.");
   return [...new Set(errors)];
 }
-function hevyPlanForDay(day, week, profile) {
+function hevyPlanForDay(day, week, profile, matchedItems = null) {
   const routineId = profile.dayRoutines[String(day.id)];
   const routine = hevyRuntimeRoutines[String(routineId)];
   const assignments = {};
   (state.templates[String(day.id)] || []).forEach((item, itemIndex) => {
+    if (matchedItems && !matchedItems.has(String(itemIndex))) return;
     const exercise = state.exercises.find(ex => ex.id === item.exId);
     const rpe = getRPEForExercise(week, day.id, exercise.cat);
     const reps = calculateTargetReps(exercise.id, week, day.id, exercise.cat);
@@ -1247,8 +1248,13 @@ async function hevySyncPrescriptions(profile) {
       const routine = await hevyFetchRoutineFresh(routineId);
       hevyRuntimeRoutines[routineId] = routine;
       const issues = hevyReconcileOccurrences(profile, day, routine);
-      if (issues.length) throw new Error(issues.join(' '));
-      const plan = hevyPlanForDay(day, week, profile);
+      const matchedItems = new Set(Object.keys(profile.dayOccurrences[dayId]));
+      if (!matchedItems.size) {
+        hevySave(profile);
+        outcomes.push({ dayId, changed: false, error: issues.join(' ') || 'No matched exercises in ' + day.name + '.' });
+        continue;
+      }
+      const plan = hevyPlanForDay(day, week, profile, matchedItems);
       const merged = hevyMergeRoutine(plan);
       const changed = hevyStableString(hevyRoutineWriteProjection(routine)) !== hevyStableString(hevyRoutineWriteProjection(merged));
       if (changed) await hevyRequest('/api/hevy/routines/' + encodeURIComponent(routineId), {
@@ -1257,7 +1263,7 @@ async function hevySyncPrescriptions(profile) {
       hevyRuntimeRoutines[routineId] = changed ? await hevyFetchRoutineFresh(routineId) : routine;
       profile.routineSnapshots = { ...(profile.routineSnapshots || {}), [routineId]: hevyRuntimeRoutines[routineId] };
       hevySave(profile);
-      outcomes.push({ dayId, changed });
+      outcomes.push({ dayId, changed, ...(issues.length ? { error: 'Skipped unmatched exercises in ' + day.name + ': ' + issues.join(' ') } : {}) });
     } catch (error) {
       outcomes.push({ dayId, error: 'Could not sync ' + day.name + ': ' + error.message });
     }
