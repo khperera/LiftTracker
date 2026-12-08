@@ -318,6 +318,43 @@ test("recent workout import maps only recent eligible sets and retains source ID
   assert.ok(imported.best.bench);
 });
 
+test('history matches ad hoc and unrelated routines without changing outgoing mappings', () => {
+  const h = context({ calculateE1RM: (weight, reps) => weight * (1 + reps / 30) });
+  h.ctx.state.exercises.push({ id: 12, name: 'Back Squat', cat: 'QUADS', tm: 100 });
+  h.ctx.profileUnderTest = { accountId: 'acct', exerciseMap: { 11: 'saved-bench' }, dayRoutines: {} };
+  h.ctx.workoutsUnderTest = [
+    { id: 'ad-hoc', start_time: new Date().toISOString(), exercises: [
+      { exercise_template_id: 'new-squat', title: 'Back Squat', sets: [{ weight_kg: 80, reps: 5 }] },
+      { exercise_template_id: 'unknown', title: 'Unknown Movement', sets: [{ weight_kg: 20, reps: 8 }] },
+    ] },
+    { id: 'other-routine', routine_id: 'not-mapped', start_time: new Date().toISOString(), exercises: [
+      { exercise_template_id: 'saved-bench', title: 'Renamed in Hevy', sets: [{ weight_kg: 60, reps: 5 }] },
+    ] },
+  ];
+  const result = vm.runInContext('hevyBuildImportedLog(workoutsUnderTest, profileUnderTest)', h.ctx);
+  assert.deepEqual(Array.from(result.entries, entry => entry.exId), [12, 11]);
+  assert.ok(result.entries.every(entry => entry.day === null));
+  assert.deepEqual(h.ctx.profileUnderTest.exerciseMap, { 11: 'saved-bench' });
+  h.ctx.state.exercises.push({ id: 13, name: 'Back Squat', cat: 'QUADS', tm: 50 });
+  const ambiguous = vm.runInContext('hevyBuildImportedLog(workoutsUnderTest, profileUnderTest)', h.ctx);
+  assert.equal(ambiguous.entries.length, 1, 'duplicate local names must not be guessed');
+});
+
+test('Today imports history with incomplete mappings and no mapped routines', async () => {
+  const h = context({ calculateE1RM: weight => weight, renderToday() {}, renderHistory() {} });
+  h.values.set('lifttracker_hevy_setup_v2', JSON.stringify({ activeAccount: 'acct', profiles: {
+    acct: { accountId: 'acct', exerciseMap: {}, dayRoutines: {}, dayOccurrences: {} },
+  } }));
+  vm.runInContext('hevyRuntimeAccount = "acct"', h.ctx);
+  h.ctx.hevyFetchPages = async () => [{ id: 'free-workout', start_time: new Date(Date.now() - 1000).toISOString(), exercises: [
+    { exercise_template_id: 'bench', title: 'Bench Press', sets: [{ weight_kg: 60, reps: 5 }] },
+  ] }];
+  await vm.runInContext('hevyTodayImport()', h.ctx);
+  assert.equal(h.ctx.state.log.length, 1);
+  assert.equal(h.ctx.state.log[0].exId, 11);
+  assert.equal(h.ctx.state.log[0].day, null);
+});
+
 test("reimport replaces edits and deletions for the covered account/date range without touching manual logs", () => {
   const h = context({ state: { log: [
     { exId: 11, date: "2026-10-20T12:00:00Z", weight: 90, reps: 5, rpe: 9 },

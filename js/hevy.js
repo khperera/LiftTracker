@@ -1319,12 +1319,6 @@ function hevyTodayImport() {
     $("#hevySettings").scrollIntoView?.({ behavior: "smooth", block: "start" });
     return;
   }
-  const mappingErrors = hevyValidateSetup(profile);
-  if (mappingErrors.length) {
-    hevySetStatus("Finish or review exercise and day mappings before importing training history. " + mappingErrors[0]);
-    $("#hevySettings").scrollIntoView?.({ behavior: "smooth", block: "start" });
-    return;
-  }
   return hevyImport();
 }
 function renderHevyControls() {
@@ -1362,6 +1356,7 @@ function hevyImportLookbackWeeks() {
 function hevyBuildImportedLog(workouts, profile, now = Date.now(), weeks = 6) {
   const cutoff = now - weeks * 7 * 86400000;
   const localByTemplate = new Map(Object.entries(profile.exerciseMap || {}).map(([localId, templateId]) => [String(templateId), Number(localId)]));
+  const localExercises = (state.exercises || []).map(exercise => ({ id: exercise.id, title: exercise.name }));
   const dayByRoutine = new Map(Object.entries(profile.dayRoutines || {}).map(([dayId, routineId]) => [String(routineId), Number(dayId)]));
   const entries = [];
   const recentWorkouts = {};
@@ -1375,6 +1370,14 @@ function hevyBuildImportedLog(workouts, profile, now = Date.now(), weeks = 6) {
     const occurrences = new Map();
     for (const exercise of workout.exercises || []) {
       const templateId = String(exercise.exercise_template_id || exercise.id || "");
+      if (!templateId) continue;
+      // History can come from any routine or an ad hoc workout. Keep these
+      // name matches local to importing; they must not change outgoing mappings.
+      if (!localByTemplate.has(templateId)) {
+        const name = exercise.title || exercise.name || profile.templateNames?.[templateId];
+        const match = name && hevyAutomaticExerciseMatch(name, localExercises, new Set());
+        if (match) localByTemplate.set(templateId, Number(match.id));
+      }
       if (!localByTemplate.has(templateId)) continue;
       const localId = localByTemplate.get(templateId);
       const occurrence = occurrences.get(templateId) || 0;
@@ -1428,11 +1431,6 @@ async function hevyImport() {
   const profile = hevyMeta();
   if (!profile || !hevyRuntimeAccount || String(profile.accountId) !== String(hevyRuntimeAccount)) {
     output.textContent = "Connect to the mapped Hevy account first.";
-    return;
-  }
-  const mappingErrors = hevyValidateSetup(profile);
-  if (mappingErrors.length) {
-    output.textContent = "Finish and verify exercise and day mappings before importing sets. " + mappingErrors[0];
     return;
   }
   const weeks = hevyImportLookbackWeeks();
