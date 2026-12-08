@@ -1,11 +1,55 @@
 # LiftTracker
 
-A modular, **vanilla HTML/CSS/JavaScript** weightlifting tracker that runs entirely in the browser. No build step, no bundler, no backend, and no framework required.
+**Plan your lifting, track your progress, and sync with Hevy.**
+
+LiftTracker turns your training maxes, rep ranges, and effort targets into plate-rounded workout prescriptions. Build your own training days, adjust progression across a training cycle, and see how your strength changes over time. A recovery planner helps fit lifting and cycling into a repeating two-week schedule.
+
+Use it in a browser or as an Android app. Workout data is stored locally in SQLite, and logging and charts work offline. The app uses **vanilla HTML/CSS/JavaScript** with no framework; you can open `index.html` directly without building it.
+
+[Quick start](#quick-start) · [Hevy integration](#hevy-integration) · [Screenshots](#screenshots) · [Development](#development)
+
+## Hevy integration
+
+**Keep logging workouts in Hevy and use LiftTracker to plan what comes next.**
+
+- **Import completed workouts:** bring mapped working sets into LiftTracker's history and use their estimated one-rep maxes and recent performance trends as strength references.
+- **Send your plan to Hevy:** sync LiftTracker's calculated sets, reps, and plate-rounded weights to your mapped Hevy routines for the selected week.
+- **Match your exercises and training days:** unique matches are filled automatically; review ambiguous or missing matches before syncing.
+
+Sync imports performance first, then updates routines. Hevy is the source of truth for completed workouts; LiftTracker calculates the training plan. Sync does not edit completed Hevy workouts. Connecting alone never writes to your routines.
+
+You'll need a Hevy API key. Android connects directly; browser use connects through the optional local companion server. See [connection and setup](#hevy-connection) below.
+
+## Screenshots
+
+Captured from the app with **synthetic sample workouts**. Hevy setup is shown disconnected, with no account or API key. Click any image to view it at full size.
+
+**Today's workout** — prescribed loads, reps, and RPE alongside set logging and Hevy sync controls.
+
+![LiftTracker Today screen showing an upper-body workout with prescribed weights, reps, RPE, and Hevy sync controls](docs/screenshots/today-desktop.png)
+
+| Plan your progression | See your strength trends |
+| --- | --- |
+| [![Progression screen with editable RPE and rep schedules across a six-week training cycle](docs/screenshots/progression.png)](docs/screenshots/progression.png) | [![Analytics screen showing eight weeks of sample bench press estimated one-rep maxes, lifted weights, and reps](docs/screenshots/analytics.png)](docs/screenshots/analytics.png) |
+| Drag chart points to adjust effort and rep targets by body part, week, and session. | Compare estimated one-rep maxes, weights, reps, and trends over your chosen period. |
+| **Fit lifting around cycling** | **Connect your Hevy training** |
+| [![Recovery Planner showing a two-week lifting and cycling schedule with day locks](docs/screenshots/recovery-planner.png)](docs/screenshots/recovery-planner.png) | [![Hevy integration settings showing API key entry and connection controls without credentials](docs/screenshots/hevy-integration.png)](docs/screenshots/hevy-integration.png) |
+| Plan a repeating 14-day schedule with recovery constraints and optional day locks. | Connect with an API key, match exercises and days, then import history and sync routines. |
+
+<details>
+<summary>See the mobile workout view</summary>
+
+The same workout controls adapt to a phone-sized screen.
+
+<a href="docs/screenshots/today-mobile.png"><img src="docs/screenshots/today-mobile.png" alt="Mobile Today screen with Hevy controls and stacked exercise cards for logging weights, reps, and RPE" width="280"></a>
+
+</details>
 
 LiftTracker workout data and Recovery Planner settings are stored separately in browser storage. Planner schedules persist in this browser, but they are not included in LiftTracker JSON export/import. The planner files are included in the production build.
 
 ## Features
 
+- **Hevy integration** to import completed workouts and sync calculated prescriptions to your Hevy routines
 - **6-week block periodization** with automatic deload weeks
 - **RPE (Rate of Perceived Exertion) tracking** with body-part specific targets
 - **Training Max progression** that automatically adjusts based on weekly performance
@@ -15,7 +59,8 @@ LiftTracker workout data and Recovery Planner settings are stored separately in 
 - **Session logging** with weight, reps, and RPE
 - **Exercise templates** for A/B upper/lower splits
 - **Data export/import** to backup and restore your training data
-- **Responsive design** with dark mode
+- **Recovery planning** for a repeating two-week lifting and cycling schedule
+- **Responsive design** with seven themes, including dark and light options
 
 ## Quick Start
 
@@ -212,9 +257,10 @@ Tests verify hamburger menu functionality, page navigation, and tab switching.
 
 ## External Resources
 
-Charts are loaded from CDN at runtime:
+Charts and SQLite dependencies are bundled locally for offline use:
 - Chart.js 4.4.1 (charting library)
 - chartjs-plugin-dragdata 2.2.4 (interactive editing)
+- sql.js 1.10.3 (SQLite storage)
 
 ## Development
 
@@ -222,6 +268,8 @@ Charts are loaded from CDN at runtime:
 - Changes appear immediately in the browser
 - Always call `persist()` after mutating state
 - JavaScript is split across `js/*.js` files loaded via `<script>` tags in `index.html`
+
+To refresh the README screenshots after a UI change, run `node scripts/capture-screenshots.cjs` after installing dependencies with `npm ci`. The capture script uses an installed Chrome browser, a fresh browser context, and synthetic data, with network requests blocked. Set `SCREENSHOT_BROWSER=msedge` to use Edge instead. Images are saved under `docs/screenshots/` and are not included in the app build.
 
 ## License
 
